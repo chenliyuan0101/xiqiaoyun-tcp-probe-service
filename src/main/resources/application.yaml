@@ -10,3 +10,26 @@ probe:
   default-timeout-ms: 2000
   # 调用方可以传更大的值，但会被截断到这个上限
   max-timeout-ms: 10000
+
+  # 执行侧容量（第二层防护）
+  limits:
+    # 同时允许执行的探测数；吞吐 ≈ max-inflight / p99 单次耗时
+    max-inflight: 64
+
+  # 按来源 IP 的令牌桶限流（第一层防护）
+  ratelimit:
+    enabled: true
+    # 每秒补充的令牌数 = 稳态允许速率
+    qps-per-ip: 10
+    # 桶容量 = 允许的瞬时突发次数；与 qps 无大小关系
+    burst-per-ip: 20
+    # 全服务每秒允许的请求数（所有 IP 共享），兜住"多 IP 分布式刷"
+    global-qps: 200
+    # 全局桶容量 = 整机允许的瞬时突发次数
+    global-burst: 400
+    # X-Forwarded-For 可伪造，只有部署在可信代理后才可置为 true
+    trust-forwarded-for: false
+    # 最多跟踪多少个 IP，达到上限后新 IP 直接拒绝（保护内存）
+    max-tracked-ips: 10000
+    # 满桶且空闲超过该时长后回收
+    idle-ttl: 10m

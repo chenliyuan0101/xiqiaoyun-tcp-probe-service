@@ -16,13 +16,16 @@
 | 结果语义化（6 种状态） | ✅ 完成 | 区分「端口没开」和「网络不通」 |
 | HTTP 接口 | ✅ 完成 | `GET /api/v1/probe`，单目标 |
 | 参数校验与错误响应 | ✅ 完成 | RFC 9457 `ProblemDetail` |
-| 测试（真实 + 虚拟 + 端到端） | ✅ 25 个用例 | 见第 7 节 |
+| 测试（真实 + 虚拟 + 端到端） | ✅ 50 个用例 | 见第 7 节 |
 | 批量探测 | ⬜ 未开始 | 计划中的 `POST /api/v1/probes` |
-| 限流 | ⬜ 未开始 | 计划：令牌桶 + 并发闸门 |
+| 限流（L1：IP 与全局 QPS） | ✅ 完成 | 令牌桶 + `ConcurrentHashMap`；先 IP 后全局，429 + `Retry-After` + `X-RateLimit-Scope` |
+| 限流（L2：全局在途探测数） | ✅ 完成 | `Semaphore(64, fair)` + `ProbeService`，503 + `Retry-After` |
 | 任务存储 / 异步查询 | ⬜ 未开始 | 计划：内存 + TTL |
 | 指标 / 健康检查 | ⬜ 未开始 | 未引入 actuator |
 
-代码量：主代码 378 行（10 个文件），测试 471 行（6 个文件）。
+代码量：主代码 847 行（21 个文件），测试 1045 行（12 个文件）。
+
+限流（L1）的完整设计、参数推导与验证方式见 [rate-limit.md](rate-limit.md)。
 
 ---
 
@@ -57,12 +60,24 @@ src/main/java/com/yueyou/probe
 │   └── ProbeResult.java              一次探测的完整结果
 ├── service/
 │   ├── TcpProbe.java                 探测能力接口
+│   ├── ProbeService.java             并发闸门（Semaphore）+ 503
+│   ├── ServerBusyException.java      闸门拒绝
+│   ├── ProbeLimitsProperties.java    probe.limits.* 配置
+│   ├── ProbeServiceConfig.java       装配
 │   └── impl/
 │       ├── SocketTcpProbe.java       自研实现（@Service）
 │       └── SocketFactory.java        包内可见的 socket 创建接缝（可测性）
+└── ratelimit/
+    ├── TokenBucket.java              令牌桶算法（单桶锁、惰性补充）
+    ├── IpRateLimiter.java            ConcurrentHashMap<IP, 桶> + 容量 + 回收
+    ├── GlobalRateLimiter.java        全局单桶（整机吞吐上限）
+    ├── Decision.java                 判定结果（allowed/remaining/retryAfter）
+    ├── RateLimitProperties.java      probe.ratelimit.* 配置（record + @DefaultValue）
+    ├── RateLimitConfig.java          装配（注入 Clock）
+    └── RateLimitFilter.java          Filter 层：先 IP 后全局，429 + Retry-After
 ```
 
-分层依赖方向：`controller → service → domain`，`dto` 只被 `controller` 使用，`domain` 不依赖任何上层、也不含 Spring 或 JSON 注解。
+分层依赖方向：`controller → service → domain`，`ratelimit` 是横切关注点（被 `controller` 之前的过滤器使用），只依赖 `domain` 之外的 JDK 与 Spring Web；`dto` 只被 `controller` 使用，`domain` 不依赖任何上层、也不含 Spring 或 JSON 注解。
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
@@ -75,6 +90,7 @@ src/main/java/com/yueyou/probe
 | `service/TcpProbe.java` | 24 | 接口约定（失败不抛异常） |
 | `service/impl/SocketTcpProbe.java` | 115 | 探测引擎 |
 | `service/impl/SocketFactory.java` | 16 | 测试接缝 |
+| `ratelimit/*`（7 个文件，351 行） | 351 | IP + 全局令牌桶限流（见 [rate-limit.md](rate-limit.md)） |
 
 ---
 
