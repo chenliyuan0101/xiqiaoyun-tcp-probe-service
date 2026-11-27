@@ -1,4 +1,4 @@
-package com.yueyou.probe.engine;
+package com.yueyou.probe.service.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -6,34 +6,44 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeStatus;
 import com.yueyou.probe.domain.ProbeTarget;
+import com.yueyou.probe.service.TcpProbe;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * 用真实的本地 socket 验证探测语义，不对被测类做 mock：
- * 起一个监听端口验证"通"，关掉端口验证"拒绝"，用 TEST-NET 地址验证超时。
+ * 真实连接测试：用真实的本地 socket 验证探测语义，不对被测类做任何 mock：
+ * 起一个监听端口验证"通"（IP 与主机名两种写法），关掉端口验证"拒绝"，用 TEST-NET 地址验证超时。
+ *
+ * <p>不在这里重复验证"异常 → 状态"的映射——那是 {@link SocketTcpProbeStubTest} 的职责；
+ * 也不重复验证 HTTP 契约——那是 {@code ProbeHttpEndToEndTest} 的职责。
  */
-class SocketTcpProbeTest {
+@Tag("real")
+class SocketTcpProbeRealTest {
 
     private static final Duration TIMEOUT = Duration.ofMillis(800);
 
     private final TcpProbe probe = new SocketTcpProbe();
 
-    @Test
-    void connectsToListeningPort() throws IOException {
+    @ParameterizedTest(name = "host={0}")
+    @ValueSource(strings = {"127.0.0.1", "localhost"})
+    void connectsToRealListener(String host) throws IOException {
         try (ServerSocket server = new ServerSocket(0, 8, InetAddress.getLoopbackAddress())) {
-            ProbeResult result = probe.probe(new ProbeTarget("127.0.0.1", server.getLocalPort()), TIMEOUT);
+            ProbeResult result = probe.probe(new ProbeTarget(host, server.getLocalPort()), TIMEOUT);
 
             assertThat(result.status()).isEqualTo(ProbeStatus.CONNECTED);
             assertThat(result.connected()).isTrue();
-            assertThat(result.resolvedIp()).isEqualTo("127.0.0.1");
             assertThat(result.error()).isNull();
             assertThat(result.latencyMs()).isGreaterThanOrEqualTo(0);
             assertThat(result.target().port()).isEqualTo(server.getLocalPort());
+            // resolvedIp 必须是 IP 字面量：传 localhost 时要真的解析过
+            assertThat(result.resolvedIp()).matches("^[0-9a-fA-F:.]+$");
         }
     }
 
@@ -76,22 +86,6 @@ class SocketTcpProbeTest {
     }
 
     @Test
-    void acceptsIpv6LiteralTarget() {
-        ProbeTarget target = new ProbeTarget("[::1]", 1);
-
-        assertThat(target.host()).isEqualTo("::1");
-    }
-
-    @Test
-    void rejectsInvalidTargetsBeforeProbing() {
-        assertThatThrownBy(() -> new ProbeTarget(" ", 80)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ProbeTarget("host with space", 80)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ProbeTarget("example.com; rm -rf /", 80)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ProbeTarget("example.com", 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ProbeTarget("example.com", 65_536)).isInstanceOf(IllegalArgumentException.class);
-    }
-
-    @Test
     void treatsNonPositiveTimeoutAsMinimalInsteadOfHanging() {
         try (ServerSocket server = new ServerSocket(0, 8, InetAddress.getLoopbackAddress())) {
             ProbeResult result = probe.probe(new ProbeTarget("127.0.0.1", server.getLocalPort()), Duration.ofMillis(0));
@@ -100,6 +94,18 @@ class SocketTcpProbeTest {
         } catch (IOException e) {
             throw new AssertionError("failed to start local server", e);
         }
+    }
+
+    /** 目标对象的归一化与拒绝规则（探测前就会发生，因此放在真实探测的入口类里）。 */
+    @Test
+    void normalizesAndValidatesTargetsBeforeProbing() {
+        assertThat(new ProbeTarget("[::1]", 1).host()).isEqualTo("::1");
+
+        assertThatThrownBy(() -> new ProbeTarget(" ", 80)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ProbeTarget("host with space", 80)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ProbeTarget("example.com; rm -rf /", 80)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ProbeTarget("example.com", 0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ProbeTarget("example.com", 65_536)).isInstanceOf(IllegalArgumentException.class);
     }
 
     private static int findFreePort() throws IOException {

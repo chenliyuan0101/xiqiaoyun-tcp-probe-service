@@ -1,0 +1,112 @@
+package com.yueyou.probe.controller;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.env.Environment;
+
+/**
+ * 真实 HTTP 端到端测试：启动完整 Spring 容器 + 内嵌 Tomcat（随机端口），
+ * 用 JDK {@link HttpClient} 发起真实 TCP 请求，验证报文与状态码。
+ *
+ * <p>与 {@link ProbeControllerContractTest} 的分工：那边用 standalone MockMvc 验证 Controller 自身逻辑（快、不启容器），
+ * 这边验证"经过 Tomcat、序列化、异常处理"之后的真实线上行为（慢一点，但更接近调用方看到的）。
+ *
+ * <p>目标全部用本机端口构造，不依赖公网，结果确定。
+ */
+@Tag("e2e")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class ProbeHttpEndToEndTest {
+
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+
+    @Autowired
+    private Environment environment;
+
+    @Test
+    void probesRealListeningPortOverHttp() throws Exception {
+        try (ServerSocket listening = new ServerSocket(0, 8, InetAddress.getLoopbackAddress())) {
+            HttpResponse<String> response = get("/api/v1/probe?host=127.0.0.1&port=" + listening.getLocalPort());
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.headers().firstValue("content-type").orElse("")).contains("application/json");
+            assertThat(response.body())
+                    .contains("\"status\":\"CONNECTED\"")
+                    .contains("\"connected\":true")
+                    .contains("\"resolvedIp\":\"127.0.0.1\"");
+        }
+    }
+
+    @Test
+    void reportsRefusedForClosedPortOverHttp() throws Exception {
+        int closedPort = findFreePort();
+
+        HttpResponse<String> response = get("/api/v1/probe?host=127.0.0.1&port=" + closedPort);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body())
+                .contains("\"status\":\"REFUSED\"")
+                .contains("\"connected\":false");
+    }
+
+    @Test
+    void rejectsIllegalPortOverHttp() throws Exception {
+        HttpResponse<String> response = get("/api/v1/probe?host=127.0.0.1&port=70000");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.body()).contains("\"status\":400").contains("port must be in range 1..65535");
+    }
+
+    @Test
+    void rejectsNonNumericPortOverHttp() throws Exception {
+        HttpResponse<String> response = get("/api/v1/probe?host=127.0.0.1&port=abc");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void rejectsMissingHostOverHttp() throws Exception {
+        HttpResponse<String> response = get("/api/v1/probe?port=443");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.body()).contains("host");
+    }
+
+    @Test
+    void rejectsIllegalHostCharactersOverHttp() throws Exception {
+        HttpResponse<String> response = get("/api/v1/probe?host=baidu.com%3B%20rm%20-rf%20%2F&port=443");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.body()).contains("unsupported characters");
+    }
+
+    private HttpResponse<String> get(String path) throws IOException, InterruptedException {
+        int port = Integer.parseInt(environment.getProperty("local.server.port"));
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static int findFreePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            return socket.getLocalPort();
+        }
+    }
+}

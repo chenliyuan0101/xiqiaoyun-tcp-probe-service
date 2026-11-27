@@ -3,6 +3,7 @@
 > 依据：`docs/犀思云-试题.pdf`（北京悦游信息技术有限公司招聘作业）
 > 代码仓库：本仓库 `tcp-probe-service`（已有 Spring Boot 骨架）
 > 本文档是内部实施计划，与试题原件一同放在 `docs/` 下，不作为交付正文（对外交付以 `README.md` 为入口）。
+> 当前进展与实现细节见 [implementation.md](implementation.md)。
 
 ---
 
@@ -236,32 +237,58 @@ server:
 
 ### 5.7 代码结构
 
+实际采用分层目录（已按此落地）：
+
 ```
 com.yueyou.probe
-├── api/            ProbeController, dto/(record), ApiExceptionHandler
-├── domain/         ProbeTarget, ProbeResult, ProbeStatus, ProbeTask, TaskStatus
-├── probe/          TcpProbeEngine(接口), SocketTcpProbeEngine, ProbeExecutor(批量调度+闸门)
-├── ratelimit/      TokenBucket, TokenBucketRateLimiter, RateLimitInterceptor/Filter
-├── task/           ProbeTaskStore(内存+TTL清理)
-└── config/         ProbeProperties, ExecutorConfig, WebConfig
+├── controller/     ProbeController、ApiExceptionHandler（HTTP 边界，只做校验/编解码）
+├── dto/            请求与响应对象（record），如 ProbeRequest、ProbeResponse
+├── domain/         ProbeTarget、ProbeStatus、ProbeResult（值对象与枚举，不依赖框架）
+├── service/        TcpProbe（探测接口）、ProbeBatchService（批量调度 + 并发闸门）
+├── service/impl/   SocketTcpProbe（JDK Socket 自研实现，@Service）
+├── ratelimit/      TokenBucket、RateLimitFilter（自研令牌桶）
+├── task/           ProbeTaskStore（内存 + TTL 清理）
+├── config/         ProbeProperties、ExecutorConfig、WebConfig
+└── support/        通用工具（当前仅 test 作用域的测试报告器）
 ```
 
-规范：构造器注入、`final` 字段、`record` 做 DTO、包内不出现 `*Impl` 外的空壳接口、无 Lombok、无静态可变状态（除常量）、异常不吞（要么处理要么带上下文抛出）。
+分层依赖方向：`controller → service → domain`，`service/impl` 只依赖 `domain`；`domain` 不允许反向依赖任何上层包，也不引入 Spring 注解。
+
+规范：构造器注入、`final` 字段、`record` 做 DTO、无 Lombok、无静态可变状态（除常量）、异常不吞（要么处理要么带上下文抛出）。
 
 ---
 
 ## 6. 测试计划
 
-| 层级 | 内容 | 工具 |
-| --- | --- | --- |
-| 单元·限流 | 假时钟：连续 N+1 次第 N+1 次被拒；等待后恢复；IP 隔离；桶清理 | JUnit 5 + 注入 `Clock` |
-| 单元·校验 | host/port 边界、批量上限、非法字符 → 400 | JUnit 5 |
-| 单元·结果映射 | 各异常 → `ProbeStatus` 映射表全覆盖 | JUnit 5 |
-| 集成·探测 | 本地 `ServerSocket` 监听 → `CONNECTED`；关闭的端口 → `REFUSED`；`192.0.2.1`（TEST-NET-1）→ `TIMEOUT`（环境相关，`@EnabledIf` 条件跳过）；不存在域名 → `DNS_FAILURE` | JUnit 5 + 真实 socket |
-| Web 层 | MockMvc：202/200/400/429、批量结果顺序、`Retry-After` 头 | MockMvc |
-| 端到端 | `verify.ps1` / `verify.sh`：起服务 → 打 3 个目标 → 轮询 → 断言 JSON → 打印 PASS/FAIL | 脚本 + `curl` |
+测试分三条线，各自用 JUnit `@Tag` 标记，默认 `mvn test` 全部跑：
 
-测试原则：不 mock 被测对象的内部实现；时间、并发、随机这类不确定源全部可注入；集成测试不依赖公网（除 TEST-NET 超时用例，且允许跳过）。
+| 分类 | 含义 | 标记 | 现状 |
+| --- | --- | --- | --- |
+| **真实连接** | 真的建 socket：本地 `ServerSocket`、关闭的端口、真实域名 `www.baidu.com:443`、TEST-NET 不可达地址 | `@Tag("real")` | 8 个 |
+| **Stub 虚拟** | 注入受控 socket / 桩服务，不碰网络，穷举"异常 → 状态"映射与边界条件 | `@Tag("stub")` | 11 个 |
+| **真实 HTTP 端到端** | 起真 Tomcat（随机端口）+ JDK `HttpClient`，验证报文与状态码 | `@Tag("e2e")` | 6 个 |
+
+```powershell
+mvn test                       # 全量 25 个
+mvn test -Dgroups=real         # 只跑真实连接
+mvn test -Dgroups=stub         # 只跑虚拟测试
+mvn test -Dgroups=e2e          # 只跑真实 HTTP 端到端
+mvn test -DexcludedGroups=online   # 排除依赖公网的用例
+```
+
+每个行为只在一层测一次（避免重复覆盖）：
+
+| 分类 | 内容 |
+| --- | --- |
+| 真实·引擎 | 监听端口 → `CONNECTED`（IP 与 `localhost` 两种写法）；关闭端口 → `REFUSED`；`192.0.2.1` → 超时且不超预算；`.invalid` → `DNS_FAILURE`；目标归一化与非法输入构造期即失败 |
+| 真实·公网 | 仅保留一条：`www.baidu.com:443` → `CONNECTED` 且记录解析 IP（证明 DNS 公网链路） |
+| 虚拟·引擎 | 通过 `SocketFactory` 注入受控 socket：`ConnectException(refused)`→`REFUSED`、非 refused 的 `ConnectException`→`UNREACHABLE`、`SocketTimeoutException`→`TIMEOUT`、`NoRouteToHostException`→`UNREACHABLE`、其它 `IOException`→`UNREACHABLE`、socket 创建失败→`UNREACHABLE`、失败路径也必须 `close()` |
+| 虚拟·Web | 只测 HTTP 层观测不到的两件事：JSON 字段契约、超时默认值与上限截断（需捕获传入的 `Duration`） |
+| 端到端·HTTP | 状态码与报文的唯一归属层：200 + `CONNECTED`/`REFUSED`、400 端口越界/非数字/缺 host/非法字符、`Content-Type` 校验 |
+| 单元·限流（待做） | 假时钟：连续 N+1 次第 N+1 次被拒；等待后恢复；IP 隔离；桶清理 |
+| 脚本验证（待做） | `verify.ps1` / `verify.sh`：起 jar → 打 3 个目标 → 断言 JSON → 打印 PASS/FAIL（供人工/CI 用） |
+
+测试原则：真实用例证明"确实连得上/确实被拒绝"，虚拟用例证明"每种失败都被归到正确状态且资源不泄漏"，端到端用例证明"调用方实际收到的报文正确"；三者互补但不重复。不 mock 被测对象内部实现，只注入受控的协作者（时钟、socket 工厂）。
 
 ---
 

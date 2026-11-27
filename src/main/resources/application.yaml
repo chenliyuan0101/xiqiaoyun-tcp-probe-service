@@ -1,3 +1,12 @@
 spring:
   application:
     name: tcp-probe-service
+
+server:
+  port: 8080
+
+probe:
+  # 未显式传 timeoutMs 时使用的单目标连接超时
+  default-timeout-ms: 2000
+  # 调用方可以传更大的值，但会被截断到这个上限
+  max-timeout-ms: 10000

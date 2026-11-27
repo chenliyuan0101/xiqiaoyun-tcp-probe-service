@@ -35,9 +35,28 @@
             <artifactId>spring-boot-starter</artifactId>
         </dependency>
 
+        <!-- HTTP 接口层：Spring MVC + 内嵌 Tomcat + Jackson(JSON) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!-- 入参校验：jakarta.validation 注解 + Hibernate Validator 实现 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- 仅测试期：ConsoleTestReporter 需要 JUnit Platform 的 TestExecutionListener API -->
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

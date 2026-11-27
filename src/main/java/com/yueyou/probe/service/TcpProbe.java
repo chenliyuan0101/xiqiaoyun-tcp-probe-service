@@ -1,4 +1,4 @@
-package com.yueyou.probe.engine;
+package com.yueyou.probe.service;
 
 import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeTarget;

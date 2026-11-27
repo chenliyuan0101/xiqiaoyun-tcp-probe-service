@@ -1,8 +1,9 @@
-package com.yueyou.probe.engine;
+package com.yueyou.probe.service.impl;
 
 import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeStatus;
 import com.yueyou.probe.domain.ProbeTarget;
+import com.yueyou.probe.service.TcpProbe;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
@@ -14,6 +15,7 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Objects;
+import org.springframework.stereotype.Service;
 
 /**
  * 基于 JDK {@link Socket} 的 TCP 连接探测实现。
@@ -29,12 +31,25 @@ import java.util.Objects;
  *
  * <p>本类无状态、线程安全，可作为单例被并发复用。
  */
+@Service
 public final class SocketTcpProbe implements TcpProbe {
 
     /** 允许的最小超时，避免 0 或负数导致 connect 永不超时。 */
     private static final int MIN_TIMEOUT_MILLIS = 1;
     /** 允许的最大超时，防止调用方传入无限期预算占住线程。 */
     private static final int MAX_TIMEOUT_MILLIS = 60_000;
+
+    private final SocketFactory socketFactory;
+
+    /** 生产用构造器：socket 由 JDK 创建。Spring 通过这个无参构造器实例化。 */
+    public SocketTcpProbe() {
+        this(Socket::new);
+    }
+
+    /** 测试用构造器：注入受控 socket，隔离真实网络。 */
+    SocketTcpProbe(SocketFactory socketFactory) {
+        this.socketFactory = Objects.requireNonNull(socketFactory, "socketFactory");
+    }
 
     @Override
     public ProbeResult probe(ProbeTarget target, Duration timeout) {
@@ -75,7 +90,7 @@ public final class SocketTcpProbe implements TcpProbe {
     private ProbeResult connect(ProbeTarget target, InetAddress address, int timeoutMillis) {
         String ip = address.getHostAddress();
         long startedAt = System.nanoTime();
-        try (Socket socket = new Socket()) {
+        try (Socket socket = socketFactory.create()) {
             socket.connect(new InetSocketAddress(address, target.port()), timeoutMillis);
             return ProbeResult.connected(target, elapsedMillis(startedAt), ip);
         } catch (SocketTimeoutException e) {
