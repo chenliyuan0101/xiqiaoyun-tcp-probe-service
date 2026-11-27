@@ -1,13 +1,20 @@
 package com.yueyou.probe.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.yueyou.probe.domain.ProbeResult;
+import com.yueyou.probe.domain.ProbeTarget;
+import com.yueyou.probe.service.ProbeService;
 import com.yueyou.probe.service.TcpProbe;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -39,7 +46,8 @@ class ProbeControllerContractTest {
             return ProbeResult.connected(target, 12L, "93.184.216.34");
         };
 
-        mockMvc = MockMvcBuilders.standaloneSetup(new ProbeController(stubProbe, 2000, 10_000))
+        ProbeService service = new ProbeService(stubProbe, 64);
+        mockMvc = MockMvcBuilders.standaloneSetup(new ProbeController(service, 2000, 10_000))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .build();
     }
@@ -79,5 +87,42 @@ class ProbeControllerContractTest {
         mockMvc.perform(get("/api/v1/probe")
                         .param("host", "www.baidu.com").param("port", "443").param("timeoutMs", "0"))
                 .andExpect(status().isBadRequest());
+    }
+
+    /** 并发已满：必须返回 503 + Retry-After，而不是 500 或长时间挂住。 */
+    @Test
+    void returns503WithRetryAfterWhenServerIsBusy() throws Exception {
+        CountDownLatch insideProbe = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        TcpProbe blocking = (target, timeout) -> {
+            insideProbe.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return ProbeResult.connected(target, 1L, "127.0.0.1");
+        };
+
+        ProbeService busyService = new ProbeService(blocking, 1);
+        MockMvc busyMockMvc = MockMvcBuilders
+                .standaloneSetup(new ProbeController(busyService, 2000, 10_000))
+                .setControllerAdvice(new ApiExceptionHandler())
+                .build();
+
+        Thread holder = new Thread(
+                () -> busyService.probe(new ProbeTarget("127.0.0.1", 1), Duration.ofSeconds(1)), "probe-holder");
+        holder.setDaemon(true);
+        holder.start();
+        assertThat(insideProbe.await(5, TimeUnit.SECONDS)).isTrue();
+
+        busyMockMvc.perform(get("/api/v1/probe").param("host", "127.0.0.1").param("port", "1"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Retry-After", "1"))
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(content().string(containsString("server busy")));
+
+        release.countDown();
+        holder.join(5_000);
     }
 }

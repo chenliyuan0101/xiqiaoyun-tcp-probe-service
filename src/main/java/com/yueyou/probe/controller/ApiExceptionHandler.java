@@ -1,17 +1,23 @@
 package com.yueyou.probe.controller;
 
+import com.yueyou.probe.service.ServerBusyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /**
- * 统一把"请求不合法"转换成 RFC 9457 {@link ProblemDetail}。
+ * 统一错误响应：把"请求不合法"转成 {@code 400}，把"服务已满"转成 {@code 503}。
  *
- * <p>只处理 4xx 语义的输入错误；探测失败不走这里——那是正常的业务结果（200 + status）。
- * 服务端自身异常交给 Spring 默认处理，避免把堆栈细节泄露给调用方。
+ * <p>语义边界：
+ * <ul>
+ *   <li>探测失败不走这里——那是正常的业务结果（200 + status）；</li>
+ *   <li>{@code 429} 也不走这里——限流发生在 Filter 层，在 DispatcherServlet 之外；</li>
+ *   <li>服务端未知异常交给 Spring 默认处理，避免把堆栈细节泄露给调用方。</li>
+ * </ul>
  */
 @RestControllerAdvice
 public class ApiExceptionHandler {
@@ -26,6 +32,16 @@ public class ApiExceptionHandler {
     @ExceptionHandler({MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class})
     public ProblemDetail onBadParameter(Exception e) {
         return badRequest(e.getMessage());
+    }
+
+    /** 在途探测数已达上限：快速失败，让调用方可以立刻换实例或退避重试。 */
+    @ExceptionHandler(ServerBusyException.class)
+    public ResponseEntity<ProblemDetail> onServerBusy(ServerBusyException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
+        problem.setTitle("Service Unavailable");
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header("Retry-After", "1")
+                .body(problem);
     }
 
     private static ProblemDetail badRequest(String detail) {

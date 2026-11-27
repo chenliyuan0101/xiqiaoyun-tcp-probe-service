@@ -3,7 +3,7 @@ package com.yueyou.probe.controller;
 import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeTarget;
 import com.yueyou.probe.dto.ProbeResponse;
-import com.yueyou.probe.service.TcpProbe;
+import com.yueyou.probe.service.ProbeService;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,7 +21,8 @@ import org.springframework.web.bind.annotation.RestController;
  * <p>设计约定：
  * <ul>
  *   <li>"探测不通"是正常结果，返回 {@code 200} + {@code status}，不是错误码；</li>
- *   <li>只有"请求本身不合法"才返回 {@code 400}（由 {@link ApiExceptionHandler} 统一转换）；</li>
+ *   <li>请求本身不合法 → {@code 400}（由 {@link ApiExceptionHandler} 统一转换）；</li>
+ *   <li>频率超限 → {@code 429}（Filter 层）；服务并发已满 → {@code 503}（{@link ProbeService}）；</li>
  *   <li>目标校验复用领域对象 {@link ProbeTarget}，Controller 不重复写一套规则。</li>
  * </ul>
  */
@@ -29,14 +30,14 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/probe")
 public class ProbeController {
 
-    private final TcpProbe tcpProbe;
+    private final ProbeService probeService;
     private final int defaultTimeoutMs;
     private final int maxTimeoutMs;
 
-    public ProbeController(TcpProbe tcpProbe,
+    public ProbeController(ProbeService probeService,
                            @Value("${probe.default-timeout-ms:2000}") int defaultTimeoutMs,
                            @Value("${probe.max-timeout-ms:10000}") int maxTimeoutMs) {
-        this.tcpProbe = tcpProbe;
+        this.probeService = probeService;
         this.defaultTimeoutMs = defaultTimeoutMs;
         this.maxTimeoutMs = maxTimeoutMs;
     }
@@ -46,7 +47,7 @@ public class ProbeController {
                                @RequestParam int port,
                                @RequestParam(required = false) Integer timeoutMs) {
         ProbeTarget target = new ProbeTarget(host, port);
-        ProbeResult result = tcpProbe.probe(target, Duration.ofMillis(resolveTimeout(timeoutMs)));
+        ProbeResult result = probeService.probe(target, Duration.ofMillis(resolveTimeout(timeoutMs)));
         return ProbeResponse.from(result);
     }
 

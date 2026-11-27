@@ -285,7 +285,8 @@ mvn test -DexcludedGroups=online   # 排除依赖公网的用例
 | 虚拟·引擎 | 通过 `SocketFactory` 注入受控 socket：`ConnectException(refused)`→`REFUSED`、非 refused 的 `ConnectException`→`UNREACHABLE`、`SocketTimeoutException`→`TIMEOUT`、`NoRouteToHostException`→`UNREACHABLE`、其它 `IOException`→`UNREACHABLE`、socket 创建失败→`UNREACHABLE`、失败路径也必须 `close()` |
 | 虚拟·Web | 只测 HTTP 层观测不到的两件事：JSON 字段契约、超时默认值与上限截断（需捕获传入的 `Duration`） |
 | 端到端·HTTP | 状态码与报文的唯一归属层：200 + `CONNECTED`/`REFUSED`、400 端口越界/非数字/缺 host/非法字符、`Content-Type` 校验 |
-| 单元·限流（待做） | 假时钟：连续 N+1 次第 N+1 次被拒；等待后恢复；IP 隔离；桶清理 |
+| 限流·L1（已完成） | 假时钟：连续 N+1 次第 N+1 次被拒；等待后恢复；IP 隔离；桶清理；全局桶兜底 |
+| 限流·L2（已完成） | `Semaphore` 占满后 `503` 且立即返回；异常/正常路径均归还许可 |
 | 脚本验证（待做） | `verify.ps1` / `verify.sh`：起 jar → 打 3 个目标 → 断言 JSON → 打印 PASS/FAIL（供人工/CI 用） |
 
 测试原则：真实用例证明"确实连得上/确实被拒绝"，虚拟用例证明"每种失败都被归到正确状态且资源不泄漏"，端到端用例证明"调用方实际收到的报文正确"；三者互补但不重复。不 mock 被测对象内部实现，只注入受控的协作者（时钟、socket 工厂）。
