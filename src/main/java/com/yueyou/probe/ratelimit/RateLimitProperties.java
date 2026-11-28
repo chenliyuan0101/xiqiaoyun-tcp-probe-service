@@ -32,4 +32,30 @@ public record RateLimitProperties(
         @DefaultValue("false") boolean trustForwardedFor,
         @DefaultValue("10000") int maxTrackedIps,
         @DefaultValue("10m") Duration idleTtl) {
+
+    /**
+     * 校验放在紧凑构造器里：限流参数写错时**启动即失败**，而不是跑起来后发现限流失效。
+     *
+     * <p>限流器本身不再重复校验，它们只负责"按配置造桶"。
+     */
+    public RateLimitProperties {
+        if (qpsPerIp <= 0) {
+            throw new IllegalArgumentException("qps-per-ip must be positive but was " + qpsPerIp);
+        }
+        if (burstPerIp <= 0) {
+            throw new IllegalArgumentException("burst-per-ip must be positive but was " + burstPerIp);
+        }
+        if (globalQps <= 0) {
+            throw new IllegalArgumentException("global-qps must be positive but was " + globalQps);
+        }
+        if (globalBurst <= 0) {
+            throw new IllegalArgumentException("global-burst must be positive but was " + globalBurst);
+        }
+        if (maxTrackedIps <= 0) {
+            throw new IllegalArgumentException("max-tracked-ips must be positive but was " + maxTrackedIps);
+        }
+        if (idleTtl.isNegative() || idleTtl.isZero()) {
+            throw new IllegalArgumentException("idle-ttl must be positive but was " + idleTtl);
+        }
+    }
 }

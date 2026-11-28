@@ -6,7 +6,6 @@ import com.yueyou.probe.domain.ProbeTarget;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -14,6 +13,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
 
 /**
  * 批量探测：一次请求内并发探测多个目标。
@@ -22,37 +23,23 @@ import java.util.concurrent.TimeoutException;
  * <ol>
  *   <li><b>批内并发</b>：用 {@link Semaphore} 限制同时执行的目标数，避免一次提交 20 个把所有许可抢光，
  *       影响其他请求；</li>
- *   <li><b>请求级预算</b>：整批必须在 {@code requestDeadline} 内返回，超出预算的目标标
+ *   <li><b>请求级预算</b>：整批必须在 {@code request-deadline} 内返回，超出预算的目标标
  *       {@link ProbeStatus#SKIPPED}，而不是让接口挂几十秒；</li>
  *   <li><b>结果保序</b>：返回顺序严格等于入参顺序，调用方按下标取值即可。</li>
  * </ol>
  *
  * <p>并发模型：Java 21 虚拟线程。探测是阻塞 IO（socket connect），虚拟线程不需要调线程池大小，
- * 真正的并发上限由这里的 {@code Semaphore} 和全局闸门（{@link ProbeService}）共同决定。
+ * 真正的并发上限由这里的批内信号量和全局闸门（{@link ProbeService}）共同决定。
+ *
+ * <p>配置直接注入 {@link ProbeProperties}（上限 / 并发度 / 预算），
+ * 合法性由该 record 的紧凑构造器保证，本类不再重复校验。
  */
+@Service
+@RequiredArgsConstructor
 public class ProbeBatchService {
 
     private final ProbeService probeService;
-    private final int maxTargetsPerRequest;
-    private final int defaultConcurrency;
-    private final Duration requestDeadline;
-
-    public ProbeBatchService(ProbeService probeService, int maxTargetsPerRequest, int defaultConcurrency,
-                             Duration requestDeadline) {
-        if (maxTargetsPerRequest <= 0) {
-            throw new IllegalArgumentException("max-targets-per-request must be positive");
-        }
-        if (defaultConcurrency <= 0) {
-            throw new IllegalArgumentException("default-concurrency must be positive");
-        }
-        if (requestDeadline.isNegative() || requestDeadline.isZero()) {
-            throw new IllegalArgumentException("request-deadline must be positive");
-        }
-        this.probeService = Objects.requireNonNull(probeService, "probeService");
-        this.maxTargetsPerRequest = maxTargetsPerRequest;
-        this.defaultConcurrency = defaultConcurrency;
-        this.requestDeadline = requestDeadline;
-    }
+    private final ProbeProperties properties;
 
     /**
      * 并发探测一批目标。
@@ -64,17 +51,16 @@ public class ProbeBatchService {
      * @throws IllegalArgumentException 目标数为空或超过上限
      */
     public List<ProbeResult> probeAll(List<ProbeTarget> targets, Duration timeout, Integer concurrency) {
+        int maxTargets = properties.limits().maxTargetsPerRequest();
         if (targets == null || targets.isEmpty()) {
             throw new IllegalArgumentException("targets must not be empty");
         }
-        if (targets.size() > maxTargetsPerRequest) {
-            throw new IllegalArgumentException(
-                    "too many targets: " + targets.size() + ", at most " + maxTargetsPerRequest);
+        if (targets.size() > maxTargets) {
+            throw new IllegalArgumentException("too many targets: " + targets.size() + ", at most " + maxTargets);
         }
-        Objects.requireNonNull(timeout, "timeout");
 
         int effectiveConcurrency = resolveConcurrency(concurrency, targets.size());
-        long deadlineNanos = System.nanoTime() + requestDeadline.toNanos();
+        long deadlineNanos = System.nanoTime() + properties.limits().requestDeadline().toNanos();
         Semaphore batchGate = new Semaphore(effectiveConcurrency, true);
 
         List<ProbeResult> results = new ArrayList<>(targets.size());
@@ -143,10 +129,10 @@ public class ProbeBatchService {
     }
 
     private int resolveConcurrency(Integer requested, int targetCount) {
-        int desired = requested == null ? defaultConcurrency : requested;
+        int desired = requested == null ? properties.limits().defaultConcurrency() : requested;
         if (desired <= 0) {
             throw new IllegalArgumentException("concurrency must be positive but was " + desired);
         }
-        return Math.min(desired, Math.min(targetCount, maxTargetsPerRequest));
+        return Math.min(desired, Math.min(targetCount, properties.limits().maxTargetsPerRequest()));
     }
 }

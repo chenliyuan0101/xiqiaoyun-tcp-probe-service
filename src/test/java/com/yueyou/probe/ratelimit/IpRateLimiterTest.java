@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.yueyou.probe.support.MutableClock;
+import com.yueyou.probe.support.TestProperties;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -123,7 +124,7 @@ class IpRateLimiterTest {
     @Test
     void doesNotOverIssueUnderConcurrency() throws Exception {
         // 这里必须用真实时钟：验证的是多线程下的原子性，不是时间逻辑
-        IpRateLimiter limiter = new IpRateLimiter(1, 10, 100, Duration.ofMinutes(10), Clock.systemUTC());
+        IpRateLimiter limiter = new IpRateLimiter(TestProperties.ipLimits(1, 10, 100), Clock.systemUTC());
 
         int threads = 10;
         int attemptsPerThread = 50;
@@ -166,11 +167,11 @@ class IpRateLimiterTest {
     @Test
     void rejectsInvalidConfiguration() {
         Clock clock = Clock.systemUTC();
-        assertThatThrownBy(() -> new IpRateLimiter(0, 0, 10, Duration.ofMinutes(1), clock))
+        assertThatThrownBy(() -> TestProperties.ipLimits(0, 0, 10))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new IpRateLimiter(10, 0, 10, Duration.ofMinutes(1), clock))
+        assertThatThrownBy(() -> TestProperties.ipLimits(10, 0, 10))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new IpRateLimiter(10, 20, 0, Duration.ofMinutes(1), clock))
+        assertThatThrownBy(() -> TestProperties.ipLimits(10, 20, 0))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -179,6 +180,6 @@ class IpRateLimiterTest {
     }
 
     private static IpRateLimiter limiter(int qps, int burst, int maxTrackedIps, Clock clock) {
-        return new IpRateLimiter(qps, burst, maxTrackedIps, Duration.ofMinutes(10), clock);
+        return new IpRateLimiter(TestProperties.ipLimits(qps, burst, maxTrackedIps), clock);
     }
 }

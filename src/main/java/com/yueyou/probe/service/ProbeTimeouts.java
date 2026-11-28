@@ -1,6 +1,8 @@
 package com.yueyou.probe.service;
 
 import java.time.Duration;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
 
 /**
  * 超时参数的解析规则：缺省值、上限截断、非法值拒绝。
@@ -14,26 +16,31 @@ import java.time.Duration;
  *   <li>{@code <= 0} → {@link IllegalArgumentException}（controller 映射 400）；</li>
  *   <li>{@code > 上限} → 截断到上限（超时是性能旋钮，不是错误输入，不报错）。</li>
  * </ul>
+ *
+ * <p>配置直接注入 {@link ProbeProperties}，合法性（默认值 > 0、上限 ≥ 默认值）
+ * 由该 record 的紧凑构造器保证。
  */
-public record ProbeTimeouts(int defaultTimeoutMs, int maxTimeoutMs) {
+@Component
+@RequiredArgsConstructor
+public class ProbeTimeouts {
 
-    public ProbeTimeouts {
-        if (defaultTimeoutMs <= 0) {
-            throw new IllegalArgumentException("default-timeout-ms must be positive but was " + defaultTimeoutMs);
-        }
-        if (maxTimeoutMs < defaultTimeoutMs) {
-            throw new IllegalArgumentException("max-timeout-ms (" + maxTimeoutMs
-                    + ") must be >= default-timeout-ms (" + defaultTimeoutMs + ")");
-        }
-    }
+    private final ProbeProperties properties;
 
     public Duration resolve(Integer requestedTimeoutMs) {
         if (requestedTimeoutMs == null) {
-            return Duration.ofMillis(defaultTimeoutMs);
+            return Duration.ofMillis(properties.defaultTimeoutMs());
         }
         if (requestedTimeoutMs <= 0) {
             throw new IllegalArgumentException("timeoutMs must be positive but was " + requestedTimeoutMs);
         }
-        return Duration.ofMillis(Math.min(requestedTimeoutMs, maxTimeoutMs));
+        return Duration.ofMillis(Math.min(requestedTimeoutMs, properties.maxTimeoutMs()));
+    }
+
+    public int defaultTimeoutMs() {
+        return properties.defaultTimeoutMs();
+    }
+
+    public int maxTimeoutMs() {
+        return properties.maxTimeoutMs();
     }
 }

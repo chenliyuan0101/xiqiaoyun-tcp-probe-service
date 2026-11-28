@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeTarget;
+import com.yueyou.probe.support.TestProperties;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -27,7 +28,7 @@ class ProbeServiceTest {
         CountDownLatch insideProbe = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
 
-        ProbeService service = new ProbeService(blockingProbe(insideProbe, release), 1);
+        ProbeService service = new ProbeService(blockingProbe(insideProbe, release), TestProperties.probe(1));
         Thread worker = startProbe(service);
         assertThat(insideProbe.await(5, TimeUnit.SECONDS)).isTrue();
 
@@ -51,7 +52,7 @@ class ProbeServiceTest {
         CountDownLatch insideProbe = new CountDownLatch(2);
         CountDownLatch release = new CountDownLatch(1);
 
-        ProbeService service = new ProbeService(blockingProbe(insideProbe, release), 2);
+        ProbeService service = new ProbeService(blockingProbe(insideProbe, release), TestProperties.probe(2));
         Thread first = startProbe(service);
         Thread second = startProbe(service);
 
@@ -68,7 +69,7 @@ class ProbeServiceTest {
     void releasesPermitWhenProbeThrows() {
         ProbeService service = new ProbeService((target, timeout) -> {
             throw new IllegalStateException("boom");
-        }, 2);
+        }, TestProperties.probe(2));
 
         assertThatThrownBy(() -> service.probe(TARGET, TIMEOUT)).isInstanceOf(IllegalStateException.class);
         assertThat(service.availablePermits())
@@ -79,7 +80,7 @@ class ProbeServiceTest {
     @Test
     void releasesPermitAfterSuccessfulProbe() {
         ProbeService service = new ProbeService(
-                (target, timeout) -> ProbeResult.connected(target, 1L, "127.0.0.1"), 3);
+                (target, timeout) -> ProbeResult.connected(target, 1L, "127.0.0.1"), TestProperties.probe(3));
 
         List<ProbeResult> results = new CopyOnWriteArrayList<>();
         results.add(service.probe(TARGET, TIMEOUT));
@@ -91,7 +92,7 @@ class ProbeServiceTest {
 
     @Test
     void rejectsInvalidMaxInflight() {
-        assertThatThrownBy(() -> new ProbeService((target, timeout) -> null, 0))
+        assertThatThrownBy(() -> TestProperties.probe(0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("max-inflight");
     }

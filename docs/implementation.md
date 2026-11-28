@@ -23,7 +23,7 @@
 | 任务存储 / 异步查询 | ⬜ 未开始 | 计划：内存 + TTL |
 | 指标 / 健康检查 | ⬜ 未开始 | 未引入 actuator |
 
-代码量：主代码 1282 行（28 个文件），测试 1346 行（14 个文件）。
+代码量：主代码 1280 行（26 个文件），测试 1410 行（15 个文件）。
 
 限流（L1）的完整设计、参数推导与验证方式见 [rate-limit.md](rate-limit.md)。
 
@@ -40,7 +40,7 @@
 | JSON | `tools.jackson.core:jackson-databind`（Jackson 3） | 由 starter 传递引入，不要手引 Jackson 2 |
 | 测试 | spring-boot-starter-test + `junit-platform-launcher` | 后者仅供自定义测试报告器编译 |
 
-依赖刻意保持精简：**没有** Lombok、Guava、Netty、OkHttp、Resilience4j、任何 TCP/Ping 探测库、数据库驱动、Redis 客户端。
+依赖刻意保持精简：Guava、Netty、OkHttp、Resilience4j、任何 TCP/Ping 探测库、数据库驱动、Redis 客户端都没有。Lombok 只以 `provided` 引入，用于 `@Slf4j` 与 `@RequiredArgsConstructor`（值对象仍是 `record`，不用 Lombok 生成 getter/setter）。
 
 ---
 
@@ -50,6 +50,7 @@
 src/main/java/com/yueyou/probe
 ├── TcpProbeServiceApplication.java   启动类
 ├── config/
+│   ├── ClockConfig.java              Clock bean（限流器注入，测试可换假时钟）
 │   └── OpenApiConfig.java            OpenAPI 元信息（标题/版本/说明）
 ├── controller/
 │   ├── ProbeController.java          HTTP 入口：POST /probe（单次）+ POST /probes（批量）
@@ -69,9 +70,7 @@ src/main/java/com/yueyou/probe
 │   ├── ProbeBatchService.java        批量调度：虚拟线程 + 批内并发 + 请求预算
 │   ├── ServerBusyException.java      闸门拒绝
 │   ├── ProbeTimeouts.java            超时解析规则（默认值 / 上限 / 非法值）
-│   ├── ProbeTimeoutProperties.java   probe.default-timeout-ms、probe.max-timeout-ms
-│   ├── ProbeLimitsProperties.java    probe.limits.* 配置
-│   ├── ProbeServiceConfig.java       装配（超时规则 / 闸门 / 批量调度）
+│   ├── ProbeProperties.java          probe.* 配置（超时 + limits 嵌套，含校验）
 │   └── impl/
 │       ├── SocketTcpProbe.java       自研实现（@Service）
 │       └── SocketFactory.java        包内可见的 socket 创建接缝（可测性）
@@ -81,16 +80,16 @@ src/main/java/com/yueyou/probe
     ├── GlobalRateLimiter.java        全局单桶（整机吞吐上限）
     ├── Decision.java                 判定结果（allowed/remaining/retryAfter）
     ├── RateLimitProperties.java      probe.ratelimit.* 配置（record + @DefaultValue）
-    ├── RateLimitConfig.java          装配（注入 Clock）
-    └── RateLimitFilter.java          Filter 层：先 IP 后全局，429 + Retry-After
+        └── RateLimitFilter.java          Filter 层：先 IP 后全局，429 + Retry-After
 ```
 
 分层依赖方向：`controller → service → domain`，`ratelimit` 是横切关注点（被 `controller` 之前的过滤器使用），只依赖 `domain` 之外的 JDK 与 Spring Web；`dto` 只被 `controller` 使用，`domain` 不依赖任何上层、也不含 Spring 或 JSON 注解。
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `config/OpenApiConfig.java` | 31 | OpenAPI 文档元信息（Swagger UI 顶部展示） |
-| `controller/ProbeController.java` | 91 | 两个 POST 入口：请求模型 → 领域对象 → 服务调用 → DTO |
+| config/ClockConfig.java | 17 | 提供 Clock bean（限流器注入，测试可换假时钟） |
+| config/OpenApiConfig.java | 31 | OpenAPI 文档元信息（Swagger UI 顶部展示） |
+| `controller/ProbeController.java` | 88 | 两个 POST 入口：请求模型 → 领域对象 → 服务调用 → DTO |
 | `controller/ApiExceptionHandler.java` | 49 | 参数/领域异常 → 400；服务繁忙 → 503 `ProblemDetail` |
 | `dto/ProbeRequest.java` | 30 | 单次请求模型（查询参数绑定），`toTarget()` 完成校验 |
 | `dto/ProbeResponse.java` | 34 | 扁平化响应（6 字段，无冗余），`from(ProbeResult)` 映射 |
@@ -100,12 +99,12 @@ src/main/java/com/yueyou/probe
 | `domain/ProbeStatus.java` | 29 | 7 种结果状态（含批量专用的 `SKIPPED`） |
 | `domain/ProbeResult.java` | 32 | 结果 + 工厂方法（防止语义误用） |
 | `service/TcpProbe.java` | 24 | 接口约定（失败不抛异常） |
-| `service/ProbeService.java` | 59 | 全局在途闸门（`Semaphore`）+ 503 |
-| `service/ProbeTimeouts.java` | 35 | 超时解析：缺省 2000、上限 10000、`<=0` 拒绝 |
-| `service/ProbeBatchService.java` | 140 | 批量调度：虚拟线程、批内并发、请求级预算 |
+| `service/ProbeService.java` | 64 | 全局在途闸门（`Semaphore`）+ 503；`@Service` |
+| `service/ProbeTimeouts.java` | 40 | 超时解析：缺省 2000、上限 10000、`<=0` 拒绝 |
+| `service/ProbeBatchService.java` | 127 | 批量调度：虚拟线程、批内并发、请求级预算 |
 | `service/impl/SocketTcpProbe.java` | 115 | 探测引擎 |
 | `service/impl/SocketFactory.java` | 16 | 测试接缝 |
-| `ratelimit/*`（7 个文件，351 行） | 351 | IP + 全局令牌桶限流（见 [rate-limit.md](rate-limit.md)） |
+| `ratelimit/*`（5 个文件，338 行） | 338 | IP + 全局令牌桶限流（见 [rate-limit.md](rate-limit.md)） |
 
 ---
 
@@ -546,7 +545,7 @@ curl.exe "http://localhost:8080/api/v1/probe?host=www.baidu.com&port=70000"
 | 超时上限「截断」 | 超限返回 400 | 超时是性能参数，调用方传大值属正常诉求，截断比报错友好 |
 | 包内构造器注入 `SocketFactory` | 反射 mock / 静态工厂 | 不引入 mock 框架到生产代码；接缝最小（16 行），生产路径完全不变 |
 | `nanoTime` 计时 | `currentTimeMillis` | 避免系统校时导致耗时异常 |
-| 不用 Lombok | 手写 `record` | 少一层注解处理器，编译期行为透明，面试可解释清楚 |
+| Lombok 只用于构造器与日志 | 手写构造器 + `LoggerFactory` | 项目里值对象都是 `record`，Lombok 能省的样板本来就少；只在"纯赋值构造器"和 logger 声明上用它，避免 `@Data` 把不可变对象变回可变 |
 
 ---
 

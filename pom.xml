@@ -48,6 +48,13 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
+        <!-- 编译期代码生成：@Slf4j、@RequiredArgsConstructor 等，不进入运行期 -->
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
         <!-- OpenAPI 3 文档 + Swagger UI：/v3/api-docs、/swagger-ui/index.html -->
         <dependency>
             <groupId>org.springdoc</groupId>
@@ -74,6 +81,15 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <!-- 纯编译期工具，不应打进可执行 jar（Boot 默认会包含 provided 依赖） -->
+                    <excludes>
+                        <exclude>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                        </exclude>
+                    </excludes>
+                </configuration>
             </plugin>
         </plugins>
     </build>

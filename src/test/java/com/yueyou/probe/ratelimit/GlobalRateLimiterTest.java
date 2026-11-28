@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.yueyou.probe.support.MutableClock;
+import com.yueyou.probe.support.TestProperties;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -18,7 +19,7 @@ class GlobalRateLimiterTest {
 
     @Test
     void allowsBurstThenRejects() {
-        GlobalRateLimiter limiter = new GlobalRateLimiter(10, 3, clock());
+        GlobalRateLimiter limiter = new GlobalRateLimiter(TestProperties.globalLimits(10, 3), clock());
 
         assertThat(limiter.tryAcquire().allowed()).isTrue();
         assertThat(limiter.tryAcquire().allowed()).isTrue();
@@ -32,7 +33,7 @@ class GlobalRateLimiterTest {
     @Test
     void refillsTokensAsTimePasses() {
         MutableClock clock = clock();
-        GlobalRateLimiter limiter = new GlobalRateLimiter(10, 2, clock);
+        GlobalRateLimiter limiter = new GlobalRateLimiter(TestProperties.globalLimits(10, 2), clock);
 
         assertThat(limiter.tryAcquire().allowed()).isTrue();
         assertThat(limiter.tryAcquire().allowed()).isTrue();
@@ -46,7 +47,7 @@ class GlobalRateLimiterTest {
     @Test
     void retryAfterRoundsUpToWholeSeconds() {
         MutableClock clock = clock();
-        GlobalRateLimiter limiter = new GlobalRateLimiter(1, 1, clock);
+        GlobalRateLimiter limiter = new GlobalRateLimiter(TestProperties.globalLimits(1, 1), clock);
 
         assertThat(limiter.tryAcquire().allowed()).isTrue();
         clock.advance(Duration.ofMillis(300));
@@ -59,9 +60,9 @@ class GlobalRateLimiterTest {
     @Test
     void rejectsInvalidConfiguration() {
         Clock clock = Clock.systemUTC();
-        assertThatThrownBy(() -> new GlobalRateLimiter(0, 10, clock))
+        assertThatThrownBy(() -> TestProperties.globalLimits(0, 10))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new GlobalRateLimiter(10, 0, clock))
+        assertThatThrownBy(() -> TestProperties.globalLimits(10, 0))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

@@ -14,6 +14,7 @@ import com.yueyou.probe.service.ProbeBatchService;
 import com.yueyou.probe.service.ProbeService;
 import com.yueyou.probe.service.ProbeTimeouts;
 import com.yueyou.probe.service.TcpProbe;
+import com.yueyou.probe.support.TestProperties;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -50,10 +51,10 @@ class ProbeControllerContractTest {
             return ProbeResult.connected(target, 12L, "93.184.216.34");
         };
 
-        ProbeService service = new ProbeService(stubProbe, 64);
-        ProbeBatchService batchService = new ProbeBatchService(service, 20, 8, Duration.ofSeconds(5));
+        ProbeService service = new ProbeService(stubProbe, TestProperties.probe(64));
+        ProbeBatchService batchService = new ProbeBatchService(service, TestProperties.probe(64, 20, 8, Duration.ofSeconds(5)));
         mockMvc = MockMvcBuilders
-                .standaloneSetup(new ProbeController(service, batchService, new ProbeTimeouts(2000, 10_000)))
+                .standaloneSetup(new ProbeController(service, batchService, new ProbeTimeouts(TestProperties.probe())))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .build();
     }
@@ -114,10 +115,10 @@ class ProbeControllerContractTest {
             return ProbeResult.connected(target, 1L, "127.0.0.1");
         };
 
-        ProbeService busyService = new ProbeService(blocking, 1);
-        ProbeBatchService busyBatchService = new ProbeBatchService(busyService, 20, 8, Duration.ofSeconds(5));
+        ProbeService busyService = new ProbeService(blocking, TestProperties.probe(1));
+        ProbeBatchService busyBatchService = new ProbeBatchService(busyService, TestProperties.probe(64, 20, 8, Duration.ofSeconds(5)));
         MockMvc busyMockMvc = MockMvcBuilders
-                .standaloneSetup(new ProbeController(busyService, busyBatchService, new ProbeTimeouts(2000, 10_000)))
+                .standaloneSetup(new ProbeController(busyService, busyBatchService, new ProbeTimeouts(TestProperties.probe())))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .build();
 

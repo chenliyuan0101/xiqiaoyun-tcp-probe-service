@@ -11,6 +11,7 @@ import com.yueyou.probe.service.ProbeBatchService;
 import com.yueyou.probe.service.ProbeService;
 import com.yueyou.probe.service.ProbeTimeouts;
 import com.yueyou.probe.service.TcpProbe;
+import com.yueyou.probe.support.TestProperties;
 import java.time.Duration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -33,11 +34,11 @@ class ProbeControllerBatchContractTest {
         TcpProbe probe = (target, timeout) -> target.port() == 9999
                 ? ProbeResult.failed(target, com.yueyou.probe.domain.ProbeStatus.REFUSED, 1L, "127.0.0.1", "refused")
                 : ProbeResult.connected(target, target.port() * 10L, "127.0.0.1");
-        ProbeService probeService = new ProbeService(probe, 64);
-        ProbeBatchService batchService = new ProbeBatchService(probeService, 20, 8, Duration.ofSeconds(5));
+        ProbeService probeService = new ProbeService(probe, TestProperties.probe(64));
+        ProbeBatchService batchService = new ProbeBatchService(probeService, TestProperties.probe(64, 20, 8, Duration.ofSeconds(5)));
 
         mockMvc = MockMvcBuilders
-                .standaloneSetup(new ProbeController(probeService, batchService, new ProbeTimeouts(2000, 10_000)))
+                .standaloneSetup(new ProbeController(probeService, batchService, new ProbeTimeouts(TestProperties.probe())))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .build();
     }

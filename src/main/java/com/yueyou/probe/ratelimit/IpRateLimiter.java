@@ -1,9 +1,10 @@
 package com.yueyou.probe.ratelimit;
 
 import java.time.Clock;
-import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
 
 /**
  * 按来源 IP 的令牌桶限流器，状态全部放在本机内存里（{@link ConcurrentHashMap}）。
@@ -15,38 +16,21 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li><b>容量兜底</b>：跟踪的 IP 数到上限后，新 IP 直接拒绝（fail-closed），保护内存不被扫描打爆。</li>
  * </ul>
  *
- * <p>时钟由外部注入：生产用系统时钟，测试用可推进的假时钟，避免用 {@code Thread.sleep} 测"恢复"。
+ * <p>配置直接注入 {@link RateLimitProperties}，时钟由 {@code Clock} bean 注入（测试可换成假时钟）。
+ * 参数合法性由配置 record 的紧凑构造器保证，本类不重复校验。
  */
+@Component
+@RequiredArgsConstructor
 public final class IpRateLimiter {
 
     /** 每处理多少次请求触发一次空闲桶清理，避免为清理单独开线程。 */
     private static final int CLEAN_INTERVAL_REQUESTS = 1000;
 
-    private final ConcurrentHashMap<String, TokenBucket> buckets = new ConcurrentHashMap<>();
-    private final AtomicInteger requestsSinceCleanup = new AtomicInteger();
-
-    private final int qpsPerIp;
-    private final int burstPerIp;
-    private final int maxTrackedIps;
-    private final long idleTtlMillis;
+    private final RateLimitProperties properties;
     private final Clock clock;
 
-    public IpRateLimiter(int qpsPerIp, int burstPerIp, int maxTrackedIps, Duration idleTtl, Clock clock) {
-        if (qpsPerIp <= 0) {
-            throw new IllegalArgumentException("qps-per-ip must be positive but was " + qpsPerIp);
-        }
-        if (burstPerIp <= 0) {
-            throw new IllegalArgumentException("burst-per-ip must be positive but was " + burstPerIp);
-        }
-        if (maxTrackedIps <= 0) {
-            throw new IllegalArgumentException("max-tracked-ips must be positive but was " + maxTrackedIps);
-        }
-        this.qpsPerIp = qpsPerIp;
-        this.burstPerIp = burstPerIp;
-        this.maxTrackedIps = maxTrackedIps;
-        this.idleTtlMillis = idleTtl.toMillis();
-        this.clock = clock;
-    }
+    private final ConcurrentHashMap<String, TokenBucket> buckets = new ConcurrentHashMap<>();
+    private final AtomicInteger requestsSinceCleanup = new AtomicInteger();
 
     /**
      * 判断该 IP 本次请求是否放行，并顺带扣减一个令牌。
@@ -59,10 +43,10 @@ public final class IpRateLimiter {
 
         TokenBucket bucket = buckets.computeIfAbsent(clientIp, ip -> {
             // 达到容量上限后不再跟踪新 IP：宁可拒绝新客户端，也不让 Map 无限增长
-            if (buckets.size() >= maxTrackedIps) {
+            if (buckets.size() >= properties.maxTrackedIps()) {
                 return null;
             }
-            return new TokenBucket(burstPerIp, qpsPerIp, now);
+            return new TokenBucket(properties.burstPerIp(), properties.qpsPerIp(), now);
         });
 
         if (bucket == null) {
@@ -78,14 +62,18 @@ public final class IpRateLimiter {
 
     /** 立即清理空闲桶（测试用；生产由请求计数触发）。 */
     void evictIdle() {
-        long now = clock.millis();
-        buckets.entrySet().removeIf(entry -> entry.getValue().isIdle(now, idleTtlMillis));
+        evictIdle(clock.millis());
     }
 
     private void maybeEvictIdle(long now) {
         if (requestsSinceCleanup.incrementAndGet() % CLEAN_INTERVAL_REQUESTS != 0) {
             return;
         }
+        evictIdle(now);
+    }
+
+    private void evictIdle(long now) {
+        long idleTtlMillis = properties.idleTtl().toMillis();
         buckets.entrySet().removeIf(entry -> entry.getValue().isIdle(now, idleTtlMillis));
     }
 }

@@ -116,10 +116,8 @@ class RateLimitFilterTest {
 
     private static MockMvc mockMvc(RateLimitProperties properties) {
         Clock clock = Clock.systemUTC();
-        IpRateLimiter ipLimiter = new IpRateLimiter(
-                properties.qpsPerIp(), properties.burstPerIp(), properties.maxTrackedIps(), properties.idleTtl(), clock);
-        GlobalRateLimiter globalLimiter = new GlobalRateLimiter(
-                properties.globalQps(), properties.globalBurst(), clock);
+        IpRateLimiter ipLimiter = new IpRateLimiter(properties, clock);
+        GlobalRateLimiter globalLimiter = new GlobalRateLimiter(properties, clock);
 
         return MockMvcBuilders.standaloneSetup(new PingController())
                 .addFilters(new RateLimitFilter(ipLimiter, globalLimiter, properties))

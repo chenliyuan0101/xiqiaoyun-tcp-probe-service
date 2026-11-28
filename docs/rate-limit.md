@@ -165,7 +165,7 @@ public record RateLimitProperties(
 }
 ```
 
-好处：`application.yaml` 里一项都不写也能启动；配置对象不可变，不会被运行期意外改掉；不必为 8 个字段手写 16 个 getter/setter（也没引入 Lombok）。
+好处：`application.yaml` 里一项都不写也能启动；配置对象不可变，不会被运行期意外改掉；不必为 8 个字段手写 16 个 getter/setter（Lombok 只用在 `@Slf4j` 这类地方，不用于属性类）。
 
 代价：`application.yaml` 与代码里的默认值会重复。保留两份是有意的——**配置文件是运维改参数的地方，`@DefaultValue` 只负责"缺省不炸"**。`RateLimitPropertiesTest` 用 `ApplicationContextRunner`（不加载 yaml）验证了默认值确实生效。
 
@@ -433,15 +433,13 @@ Retry-After: 1
 | --- | --- | --- |
 | `ratelimit/Decision.java` | 16 | 判定结果（`allowed` / `remaining` / `retryAfterSeconds`） |
 | `ratelimit/TokenBucket.java` | 52 | 令牌桶算法：补充、扣减、空闲判定 |
-| `ratelimit/IpRateLimiter.java` | 79 | `ConcurrentHashMap` 管理、容量上限、空闲回收 |
-| `ratelimit/GlobalRateLimiter.java` | 30 | 全局单桶（整机吞吐上限） |
-| `ratelimit/RateLimitProperties.java` | 33 | 配置绑定（record + `@DefaultValue`，不可变） |
-| `ratelimit/RateLimitConfig.java` | 37 | 装配两个限流器（注入 `Clock.systemUTC()`） |
-| `ratelimit/RateLimitFilter.java` | 104 | HTTP 边界：先 IP 后全局、写 429 |
+| `ratelimit/IpRateLimiter.java` | 67 | `@Component`；`ConcurrentHashMap` 管理、容量上限、空闲回收 |
+| `ratelimit/GlobalRateLimiter.java` | 28 | `@Component`；全局单桶（整机吞吐上限） |
+| `ratelimit/RateLimitProperties.java` | 58 | 配置绑定 + 参数校验（record + `@DefaultValue`，不可变） |
+| `ratelimit/RateLimitFilter.java` | 117 | HTTP 边界：先 IP 后全局、写 429 |
 | `service/ProbeService.java` | 59 | 并发闸门（`Semaphore(64, fair)`）+ 503 |
 | `service/ServerBusyException.java` | 12 | 闸门拒绝异常 |
-| `service/ProbeLimitsProperties.java` | 12 | `probe.limits.max-inflight` 配置 |
-| `service/ProbeServiceConfig.java` | 19 | 装配 |
+| `service/ProbeProperties.java` | 74 | `probe.*` 配置（含 `limits.max-inflight`） |
 | `test/.../IpRateLimiterTest.java` | 152 | 算法与并发用例 |
 | `test/.../GlobalRateLimiterTest.java` | 66 | 全局桶用例 |
 | `test/.../ProbeServiceTest.java` | 130 | 并发闸门用例 |

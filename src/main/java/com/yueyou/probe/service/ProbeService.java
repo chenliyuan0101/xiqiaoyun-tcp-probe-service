@@ -5,6 +5,7 @@ import com.yueyou.probe.domain.ProbeTarget;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
+import org.springframework.stereotype.Service;
 
 /**
  * 探测服务：在真正的探测动作外面加一层**全局在途数**闸门。
@@ -22,18 +23,22 @@ import java.util.concurrent.Semaphore;
  *
  * <p>许可数必须和"单次耗时"一起配平：吞吐上限 ≈ {@code maxInflight / p99 耗时}。
  */
+@Service
 public class ProbeService {
 
     private final TcpProbe probe;
-    private final Semaphore inflight;
     private final int maxInflight;
+    private final Semaphore inflight;
 
-    public ProbeService(TcpProbe probe, int maxInflight) {
-        if (maxInflight <= 0) {
-            throw new IllegalArgumentException("max-inflight must be positive but was " + maxInflight);
-        }
+    /**
+     * 构造器不能交给 {@code @RequiredArgsConstructor}：闸门的许可数要在构造时从配置取出来建 {@link Semaphore}，
+     * 而 Lombok 只会生成字段赋值语句，无法承载"派生一个对象"这一步。
+     *
+     * <p>配置的合法性（{@code max-inflight > 0}）由 {@link ProbeProperties} 的紧凑构造器保证。
+     */
+    public ProbeService(TcpProbe probe, ProbeProperties properties) {
         this.probe = Objects.requireNonNull(probe, "probe");
-        this.maxInflight = maxInflight;
+        this.maxInflight = properties.limits().maxInflight();
         // fair = true：探测是长任务，非公平模式下短请求会不断插队，长请求可能饿死
         this.inflight = new Semaphore(maxInflight, true);
     }

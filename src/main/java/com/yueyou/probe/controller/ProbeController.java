@@ -11,6 +11,7 @@ import com.yueyou.probe.service.ProbeService;
 import com.yueyou.probe.service.ProbeTimeouts;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
 import java.util.List;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -42,17 +43,12 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1")
 @Tag(name = "探测", description = "单次与批量 TCP 连通性探测")
+@RequiredArgsConstructor
 public class ProbeController {
 
     private final ProbeService probeService;
     private final ProbeBatchService batchService;
     private final ProbeTimeouts timeouts;
-
-    public ProbeController(ProbeService probeService, ProbeBatchService batchService, ProbeTimeouts timeouts) {
-        this.probeService = probeService;
-        this.batchService = batchService;
-        this.timeouts = timeouts;
-    }
 
     /** 单次探测：结果即该目标的状态。 */
     @Operation(summary = "单次探测",

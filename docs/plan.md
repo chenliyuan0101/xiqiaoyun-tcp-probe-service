@@ -58,7 +58,7 @@
 - `spring-boot-starter-actuator`（`/actuator/health`，可选 P1）
 - `spring-boot-starter-test`（已有，含 JUnit 5 / MockMvc / AssertJ）
 
-**明确不引入**：Lombok（用 `record` + 显式构造，减少"魔法"）、Guava（限流自己写 30 行）、Resilience4j、Netty、OkHttp、commons-net、任何 `ping`/`tcp` 探测封装库。
+**明确不引入**：Guava（限流自己写 30 行）、Resilience4j、Netty、OkHttp、commons-net、任何 `ping`/`tcp` 探测封装库。Lombok 只在 `@Slf4j` / `@RequiredArgsConstructor` 上使用（值对象仍是 `record`，不用 `@Data`）。
 
 **Boot 4 注意点**：Jackson 3 的包名是 `tools.jackson.*`（注解仍在 `com.fasterxml.jackson.annotation`），自定义序列化/`ObjectMapper` 配置不要照抄 Boot 3 的 `com.fasterxml.jackson.databind` 路径；Boot 4 的自定义配置项前缀也需对照 4.x 文档确认，不臆造。
 
@@ -254,7 +254,7 @@ com.yueyou.probe
 
 分层依赖方向：`controller → service → domain`，`service/impl` 只依赖 `domain`；`domain` 不允许反向依赖任何上层包，也不引入 Spring 注解。
 
-规范：构造器注入、`final` 字段、`record` 做 DTO、无 Lombok、无静态可变状态（除常量）、异常不吞（要么处理要么带上下文抛出）。
+规范：构造器注入、`final` 字段、`record` 做 DTO、Lombok 仅用于消样板（不用于数据类）、无静态可变状态（除常量）、异常不吞（要么处理要么带上下文抛出）。
 
 ---
 

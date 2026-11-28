@@ -16,7 +16,7 @@
 
 ```
 tcp-probe-service/
-├── pom.xml                      Spring Boot 4.2.0 / Java 21 / 6 个直接依赖（无 Lombok、无第三方探测库）
+├── pom.xml                      Spring Boot 4.2.0 / Java 21 / 7 个直接依赖（Lombok 仅编译期；无第三方探测库）
 ├── mvnw / mvnw.cmd              Maven Wrapper（本机已装 3.9.11，可不用）
 ├── docs/                        文档（见第 10 节）
 ├── src/main/resources/
@@ -24,6 +24,7 @@ tcp-probe-service/
 ├── src/main/java/com/yueyou/probe/
 │   ├── TcpProbeServiceApplication.java     启动类（@SpringBootApplication）
 │   ├── config/
+│   │   ├── ClockConfig.java                 提供 Clock bean（限流器注入，测试可换假时钟）
 │   │   └── OpenApiConfig.java               OpenAPI 元信息（/v3/api-docs、/swagger-ui）
 │   ├── controller/                          HTTP 边界：取参、调服务、转 DTO
 │   │   ├── ProbeController.java             POST /api/v1/probe（单次）、POST /api/v1/probes（批量）
@@ -41,10 +42,8 @@ tcp-probe-service/
 │   │   ├── TcpProbe.java                    探测能力接口（单目标）
 │   │   ├── ProbeService.java                全局在途闸门（Semaphore）+ 503
 │   │   ├── ProbeBatchService.java           批量：虚拟线程 + 批内并发 + 请求预算
-│   │   ├── ProbeTimeouts.java               超时解析：默认 2000 / 上限 10000
-│   │   ├── ProbeTimeoutProperties.java      probe.default-timeout-ms / max-timeout-ms
-│   │   ├── ProbeLimitsProperties.java       probe.limits.*
-│   │   ├── ProbeServiceConfig.java          装配三个 bean
+│   │   ├── ProbeTimeouts.java               超时规则（缺省 / 截断 / 拒绝）
+│   │   ├── ProbeProperties.java             probe.* 配置（超时 + limits 嵌套）
 │   │   ├── ServerBusyException.java         闸门拒绝（→ 503）
 │   │   └── impl/
 │   │       ├── SocketTcpProbe.java          自研引擎（@Service）
@@ -56,7 +55,6 @@ tcp-probe-service/
 │       ├── TokenBucket.java                 令牌桶算法（单桶锁、惰性补充）
 │       ├── Decision.java                    判定结果
 │       ├── RateLimitProperties.java         probe.ratelimit.*
-│       └── RateLimitConfig.java             装配两个限流器
 └── src/test/java/com/yueyou/probe/
     ├── controller/                           Web 契约 + 真实 HTTP 端到端
     │   ├── ProbeControllerContractTest.java  单次：JSON 契约、超时、503（stub）
@@ -157,15 +155,15 @@ RateLimitFilter → ProbeController.probeBatch(...)
 
 | 类 | 行数 | 一句话 |
 | --- | --- | --- |
-| `RateLimitFilter` | 104 | 先 IP 后全局的两层限流，429 + `X-RateLimit-Scope` |
-| `IpRateLimiter` | 79 | `ConcurrentHashMap<IP, TokenBucket>` + 容量上限 + 空闲回收 |
-| `GlobalRateLimiter` | 30 | 单桶，挡"多 IP 分布式刷" |
+| `RateLimitFilter` | 117 | 先 IP 后全局的两层限流，429 + `X-RateLimit-Scope` |
+| `IpRateLimiter` | 67 | `ConcurrentHashMap<IP, TokenBucket>` + 容量上限 + 空闲回收 |
+| `GlobalRateLimiter` | 28 | 单桶，挡"多 IP 分布式刷" |
 | `TokenBucket` | 52 | 补充/扣减/取整，`Retry-After` 唯一来源 |
-| `ProbeController` | 84 | 两个 POST 入口（单次 + 批量），只做取参、转领域对象、转 DTO |
+| `ProbeController` | 88 | 两个 POST 入口（单次 + 批量），只做取参、转领域对象、转 DTO |
 | `ApiExceptionHandler` | 49 | 400（非法输入）+ 503（服务繁忙） |
-| `ProbeService` | 59 | `Semaphore(64, fair)` 闸门，`finally` 归还许可 |
-| `ProbeBatchService` | 140 | 虚拟线程 + 批内并发 + 总预算 + 结果保序 |
-| `ProbeTimeouts` | 35 | 超时规则（缺省/截断/拒绝），单次与批量共用 |
+| `ProbeService` | 64 | `@Service`；`Semaphore(64, fair)` 闸门，`finally` 归还许可 |
+| `ProbeBatchService` | 127 | `@Service`；虚拟线程 + 批内并发 + 总预算 + 结果保序 |
+| `ProbeTimeouts` | 40 | `@Component`；超时规则（缺省/截断/拒绝），单次与批量共用 |
 | `SocketTcpProbe` | 115 | 探测引擎：DNS 分离、多 IP 回退、`nanoTime` 计时、资源释放 |
 | `SocketFactory` | 16 | 包内接缝，测试注入受控 socket |
 | `ProbeTarget` | 48 | 归一化 + 校验（host/port 的唯一规则来源） |
@@ -175,28 +173,70 @@ RateLimitFilter → ProbeController.probeBatch(...)
 
 ## 6. 装配关系
 
+全部业务 bean 自动注册，**没有装配类**（`ProbeServiceConfig`、`RateLimitConfig` 都已删除）：
+
 ```
-application.yaml
-   ├─ probe.*                    → ProbeTimeoutProperties / ProbeLimitsProperties
-   └─ probe.ratelimit.*          → RateLimitProperties
+TcpProbeServiceApplication
+   └─ @ConfigurationPropertiesScan
+        ├─ ProbeProperties           probe.*（default-timeout-ms / max-timeout-ms / limits.*）
+        └─ RateLimitProperties       probe.ratelimit.*
 
-ProbeServiceConfig  (@Configuration)
-   ├─ @EnableConfigurationProperties(ProbeTimeoutProperties, ProbeLimitsProperties)
-   ├─ @Bean ProbeTimeouts          默认 2000 / 上限 10000
-   ├─ @Bean ProbeService           许可数 = probe.limits.max-inflight（64）
-   └─ @Bean ProbeBatchService      上限 20 / 并发 8 / 预算 10s
-
-RateLimitConfig  (@Configuration)
-   ├─ @EnableConfigurationProperties(RateLimitProperties)
-   ├─ @Bean IpRateLimiter          qps 10 / burst 20 / 跟踪 1 万 IP
-   └─ @Bean GlobalRateLimiter      qps 200 / burst 400
-
-RateLimitFilter  (@Component, Order = HIGHEST_PRECEDENCE + 10)
+业务 bean（组件扫描自动注册）
+   ├─ SocketTcpProbe   @Service  implements TcpProbe
+   ├─ ProbeService     @Service  许可数 = probe.limits.max-inflight（64）
+   ├─ ProbeBatchService @Service 上限 20 / 并发 8 / 预算 10s
+   ├─ ProbeTimeouts    @Component 默认 2000 / 上限 10000
+   ├─ IpRateLimiter    @Component IP 桶 qps 10 / burst 20
+   ├─ GlobalRateLimiter @Component 全局桶 qps 200 / burst 400
+   └─ RateLimitFilter  @Component Order = HIGHEST_PRECEDENCE + 10
 ```
 
-为什么用 `@Bean` 而不是在类上打 `@Service`：许可数、并发度、预算、时钟都是构造参数，显式装配让"这个对象用什么参数创建"一眼可见，测试也能直接 `new` 出不同组合。
+另外 `config/ClockConfig` 提供一个 `Clock` bean（系统时钟）：限流器通过构造器注入它，测试时换成可推进的假时钟。
+
+两类注解放进配置的写法对比：
+
+| 写法 | 用在哪 | 为什么 |
+| --- | --- | --- |
+| `@Service` / `@Component` + 构造器注入 | 全部业务 bean（`ProbeService`、`ProbeBatchService`、`ProbeTimeouts`、两个限流器） | 依赖都是别的 bean，交给容器扫描最省事 |
+| `@Configuration` | 只剩 `OpenApiConfig` | 它不是装配业务对象，只提供 OpenAPI 元信息 |
+
+### 6.1 构造器：能交给 Lombok 的都交了
+
+| 类 | 构造器来源 | 为什么 |
+| --- | --- | --- |
+| `ProbeController` | `@RequiredArgsConstructor` | 三个依赖都是 bean，纯赋值 |
+| `RateLimitFilter` | `@RequiredArgsConstructor` | 同上，另加 `@Slf4j` |
+| `ProbeBatchService` | `@RequiredArgsConstructor` | 注入 `ProbeProperties` 后按需读取，无派生状态 |
+| `ProbeTimeouts` | `@RequiredArgsConstructor` | 注入 `ProbeProperties`，`resolve` 时取值 |
+| `ProbeService` | **手写** | 构造时要用许可数 `new Semaphore(n, true)`；Lombok 只生成赋值语句，无法派生对象 |
+| `IpRateLimiter` | `@RequiredArgsConstructor` | 注入 `RateLimitProperties` + `Clock`，桶在首次请求时按配置创建 |
+| `GlobalRateLimiter` | **手写** | 构造时要 `new TokenBucket(globalBurst, globalQps)`，属于派生对象 |
+
+配置的合法性（`max-inflight > 0`、`max-timeout-ms ≥ default` 等）统一放在 properties record 的**紧凑构造器**里，
+服务类不再重复校验——配置写错在启动阶段就失败，而不是等第一个请求。
+
+测试侧用 `support/TestProperties` 造配置对象，避免每处都写一长串参数：
+
+```java
+new ProbeService(probe, TestProperties.limits(64));
+new ProbeBatchService(probeService, TestProperties.limits(64, 20, 8, Duration.ofSeconds(5)));
+```
 
 ---
+
+### 6.2 配置项如何生效
+
+```
+application.yaml  →  @ConfigurationProperties(record + @DefaultValue)  →  @ConfigurationPropertiesScan 注册
+                                                                          ↓
+                                                              构造器注入到 @Service / @Component
+```
+
+`@ConfigurationPropertiesScan` 放在启动类上，扫描 `com.yueyou.probe` 下所有 `@ConfigurationProperties`，
+因此新增一个配置类只需两步：写 record + 在 yaml 加同名键，不再需要 `@EnableConfigurationProperties`。
+
+---
+
 
 ## 7. 配置项（按 yaml 结构）
 
