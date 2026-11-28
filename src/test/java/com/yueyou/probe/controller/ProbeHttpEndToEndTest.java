@@ -123,6 +123,19 @@ class ProbeHttpEndToEndTest {
     }
 
     @Test
+    void documentsFieldLevelExamples() throws Exception {
+        HttpResponse<String> response = get("/v3/api-docs");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        // 数组字段的 example 必须是 JSON 数组，而不是被转义成字符串——
+        // 写成字符串时 Knife4j/Postman 只会看到一个 "[...]" 文本，没法直接调试
+        assertThat(response.body())
+                .contains("\"example\":[{\"host\":\"www.baidu.com\",\"port\":443},"
+                        + "{\"host\":\"127.0.0.1\",\"port\":22}]")
+                .contains("\"example\":[{\"host\":\"www.baidu.com\",\"port\":443,\"status\":\"CONNECTED\"");
+    }
+
+    @Test
     void servesKnife4jUi() throws Exception {
         HttpResponse<String> response = get("/doc.html");
 

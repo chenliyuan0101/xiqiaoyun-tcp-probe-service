@@ -154,11 +154,24 @@ Content-Type: application/json
 {
   "targets": [
     {"host": "www.baidu.com", "port": 443},
-    {"host": "127.0.0.1", "port": 1}
+    {"host": "127.0.0.1", "port": 22},
+    {"host": "10.0.0.1", "port": 3306},
+    {"host": "example.com", "port": 8080}
   ],
   "timeoutMs": 1500,
-  "concurrency": 8
+  "concurrency": 4
 }
+```
+
+响应（4 个目标全部返回，顺序与请求一致）：
+
+```json
+{"connected":2,"skipped":0,"durationMs":1512,"results":[
+  {"host":"www.baidu.com","port":443,"status":"CONNECTED","latencyMs":13,"resolvedIp":"36.152.44.132","error":null},
+  {"host":"127.0.0.1","port":22,"status":"REFUSED","latencyMs":3,"resolvedIp":"127.0.0.1","error":"Connection refused: getsockopt"},
+  {"host":"10.0.0.1","port":3306,"status":"TIMEOUT","latencyMs":1505,"resolvedIp":"10.0.0.1","error":"connect timed out after 1500ms"},
+  {"host":"example.com","port":8080,"status":"CONNECTED","latencyMs":205,"resolvedIp":"172.66.147.243","error":null}
+]}
 ```
 
 | 字段 | 类型 | 必填 | 默认 | 校验 |

@@ -1,13 +1,31 @@
 package com.yueyou.probe.dto;
 
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 
 /**
  * 批量探测请求体。
  *
+ * <p>一个多目标的例子（4 个目标、超时 1500ms、批内并发 4）：
+ *
  * <pre>
- * {"targets":[{"host":"www.baidu.com","port":443}],"timeoutMs":2000,"concurrency":8}
+ * {
+ *   "targets": [
+ *     {"host": "www.baidu.com", "port": 443},
+ *     {"host": "127.0.0.1", "port": 22},
+ *     {"host": "10.0.0.1", "port": 3306},
+ *     {"host": "example.com", "port": 8080}
+ *   ],
+ *   "timeoutMs": 1500,
+ *   "concurrency": 4
+ * }
+ * </pre>
+ *
+ * <p>最简写法只需要 {@code targets}（其余走默认值）：
+ *
+ * <pre>
+ * {"targets":[{"host":"www.baidu.com","port":443},{"host":"127.0.0.1","port":1}]}
  * </pre>
  *
  * <p>字段都可缺省：{@code timeoutMs} 缺省用服务端默认值，{@code concurrency} 缺省用批内默认并发。
@@ -18,15 +36,24 @@ import java.util.List;
  * @param timeoutMs   单目标连接超时（毫秒）；{@code null} 用服务端默认 2000，超过 10000 截断
  * @param concurrency 批内并发度；{@code null} 用默认 8，实际取 {@code min(值, 目标数, 20)}
  */
+@Schema(name = "BatchProbeRequest", description = "批量探测请求")
 public record BatchProbeRequest(
-        @Schema(description = "目标列表，1–20 个（可配 probe.limits.max-targets-per-request）",
-                requiredMode = Schema.RequiredMode.REQUIRED)
+        @ArraySchema(minItems = 1, maxItems = 20,
+                arraySchema = @Schema(description = "目标列表，1–20 个（可配 probe.limits.max-targets-per-request）",
+                        requiredMode = Schema.RequiredMode.REQUIRED))
+        @Schema(example = """
+                [
+                  {"host": "www.baidu.com", "port": 443},
+                  {"host": "127.0.0.1", "port": 22},
+                  {"host": "10.0.0.1", "port": 3306},
+                  {"host": "example.com", "port": 8080}
+                ]""")
         List<Target> targets,
 
-        @Schema(description = "单目标连接超时（毫秒）；缺省 2000，上限 10000", example = "2000")
+        @Schema(description = "单目标连接超时（毫秒）；缺省 2000，上限 10000", example = "1500")
         Integer timeoutMs,
 
-        @Schema(description = "批内并发度；缺省 8，实际取 min(值, 目标数, 20)", example = "8")
+        @Schema(description = "批内并发度；缺省 8，实际取 min(值, 目标数, 20)", example = "4")
         Integer concurrency) {
 
     /**

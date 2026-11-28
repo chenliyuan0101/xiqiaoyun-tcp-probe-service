@@ -346,13 +346,17 @@ Content-Type: application/json
 {
   "targets": [
     {"host": "www.baidu.com", "port": 443},
-    {"host": "127.0.0.1", "port": 1},
-    {"host": "no-such-host.invalid", "port": 80}
+    {"host": "127.0.0.1", "port": 22},
+    {"host": "10.0.0.1", "port": 3306},
+    {"host": "example.com", "port": 8080}
   ],
   "timeoutMs": 1500,
-  "concurrency": 8
+  "concurrency": 4
 }
 ```
+
+同一份例子也能直接在 Knife4j 的 `/doc.html` 里点"调试"发出去——DTO 上带了这个多目标 `example`，
+界面默认填好的就是这 4 个目标（`BatchProbeRequest` 的 `@Schema(example = ...)`）。
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
@@ -423,7 +427,9 @@ Content-Type: application/json
 文档内容来源分两处：
 
 - **结构**由代码自动推导：record 字段 → `components.schemas`，`@PostMapping` → `paths`，枚举 → `allowableValues`；
-- **语义**由注解补充：`@Tag`（分组）、`@Operation`（摘要/说明）、`@Schema(description/example)`（字段含义与示例）。
+- **语义**由注解补充：`@Tag`（分组）、`@Operation`（摘要/说明）、`@Schema(description/example)`（字段含义与示例）。每个字段都带 `example`；
+  数组字段（`targets`、`results`）用「`@ArraySchema` 写约束 + `@Schema(example = """[...]""")` 写示例」的组合，
+  springdoc 会把示例解析成真正的 JSON 数组，Knife4j/Postman 能直接拿来调试。
 
 刻意没做的事：
 

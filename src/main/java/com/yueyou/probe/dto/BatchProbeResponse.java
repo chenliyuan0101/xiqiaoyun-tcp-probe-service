@@ -31,7 +31,14 @@ public record BatchProbeResponse(
         @Schema(description = "整批耗时（毫秒）", example = "23")
         long durationMs,
 
-        @Schema(description = "每个目标的结果，顺序与请求中的 targets 一一对应")
+        @Schema(description = "每个目标的结果，顺序与请求中的 targets 一一对应",
+                example = """
+                        [
+                          {"host": "www.baidu.com", "port": 443, "status": "CONNECTED", "latencyMs": 13,
+                           "resolvedIp": "36.152.44.132", "error": null},
+                          {"host": "127.0.0.1", "port": 22, "status": "REFUSED", "latencyMs": 3,
+                           "resolvedIp": "127.0.0.1", "error": "Connection refused: getsockopt"}
+                        ]""")
         List<ProbeResponse> results) {
 
     public static BatchProbeResponse of(List<ProbeResult> results, long durationMs) {
