@@ -1,5 +1,6 @@
 package com.yueyou.probe.ratelimit;
 
+import com.yueyou.probe.config.RateLimitProperties;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;

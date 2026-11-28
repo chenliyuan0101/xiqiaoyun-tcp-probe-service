@@ -1,11 +1,14 @@
 package com.yueyou.probe.service;
 
+import com.yueyou.probe.service.TcpProbe;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeTarget;
 import com.yueyou.probe.support.TestProperties;
+import com.yueyou.probe.service.impl.ProbeServiceImpl;
+import com.yueyou.probe.service.impl.ProbeBatchServiceImpl;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -28,7 +31,7 @@ class ProbeServiceTest {
         CountDownLatch insideProbe = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
 
-        ProbeService service = new ProbeService(blockingProbe(insideProbe, release), TestProperties.probe(1));
+        ProbeService service = new ProbeServiceImpl(blockingProbe(insideProbe, release), TestProperties.probe(1));
         Thread worker = startProbe(service);
         assertThat(insideProbe.await(5, TimeUnit.SECONDS)).isTrue();
 
@@ -52,7 +55,7 @@ class ProbeServiceTest {
         CountDownLatch insideProbe = new CountDownLatch(2);
         CountDownLatch release = new CountDownLatch(1);
 
-        ProbeService service = new ProbeService(blockingProbe(insideProbe, release), TestProperties.probe(2));
+        ProbeService service = new ProbeServiceImpl(blockingProbe(insideProbe, release), TestProperties.probe(2));
         Thread first = startProbe(service);
         Thread second = startProbe(service);
 
@@ -67,7 +70,7 @@ class ProbeServiceTest {
 
     @Test
     void releasesPermitWhenProbeThrows() {
-        ProbeService service = new ProbeService((target, timeout) -> {
+        ProbeService service = new ProbeServiceImpl((target, timeout) -> {
             throw new IllegalStateException("boom");
         }, TestProperties.probe(2));
 
@@ -79,7 +82,7 @@ class ProbeServiceTest {
 
     @Test
     void releasesPermitAfterSuccessfulProbe() {
-        ProbeService service = new ProbeService(
+        ProbeService service = new ProbeServiceImpl(
                 (target, timeout) -> ProbeResult.connected(target, 1L, "127.0.0.1"), TestProperties.probe(3));
 
         List<ProbeResult> results = new CopyOnWriteArrayList<>();

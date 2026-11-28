@@ -1,5 +1,6 @@
 package com.yueyou.probe.service;
 
+import com.yueyou.probe.service.TcpProbe;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -7,6 +8,8 @@ import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeStatus;
 import com.yueyou.probe.domain.ProbeTarget;
 import com.yueyou.probe.support.TestProperties;
+import com.yueyou.probe.service.impl.ProbeServiceImpl;
+import com.yueyou.probe.service.impl.ProbeBatchServiceImpl;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -97,8 +100,8 @@ class ProbeBatchServiceTest {
             return ProbeResult.connected(target, 1L, "127.0.0.1");
         };
         // 全局只允许 1 个在途：先占住一个，批量里其余目标就只能 SKIPPED
-        ProbeService probeService = new ProbeService(blocking, TestProperties.probe(1));
-        ProbeBatchService service = new ProbeBatchService(probeService, TestProperties.probe(64, 20, 2, Duration.ofSeconds(5)));
+        ProbeService probeService = new ProbeServiceImpl(blocking, TestProperties.probe(1));
+        ProbeBatchService service = new ProbeBatchServiceImpl(probeService, TestProperties.probe(64, 20, 2, Duration.ofSeconds(5)));
 
         Thread holder = new Thread(() -> probeService.probe(new ProbeTarget("held.example.com", 1), TIMEOUT));
         holder.setDaemon(true);
@@ -134,8 +137,8 @@ class ProbeBatchServiceTest {
 
     private static ProbeBatchService batchService(
             TcpProbe probe, int maxTargets, int defaultConcurrency, Duration deadline) {
-        return new ProbeBatchService(
-                new ProbeService(probe, TestProperties.probe(64)),
+        return new ProbeBatchServiceImpl(
+                new ProbeServiceImpl(probe, TestProperties.probe(64)),
                 TestProperties.probe(64, maxTargets, defaultConcurrency, deadline));
     }
 

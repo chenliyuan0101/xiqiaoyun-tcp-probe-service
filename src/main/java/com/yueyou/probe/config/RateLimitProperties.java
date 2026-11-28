@@ -1,4 +1,4 @@
-package com.yueyou.probe.ratelimit;
+package com.yueyou.probe.config;
 
 import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;

@@ -1,5 +1,6 @@
 package com.yueyou.probe.ratelimit;
 
+import com.yueyou.probe.config.RateLimitProperties;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;

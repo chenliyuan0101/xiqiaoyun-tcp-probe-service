@@ -1,5 +1,6 @@
 package com.yueyou.probe.service;
 
+import com.yueyou.probe.config.ProbeProperties;
 import java.time.Duration;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;

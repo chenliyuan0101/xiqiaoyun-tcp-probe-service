@@ -1,7 +1,7 @@
 package com.yueyou.probe.support;
 
-import com.yueyou.probe.ratelimit.RateLimitProperties;
-import com.yueyou.probe.service.ProbeProperties;
+import com.yueyou.probe.config.RateLimitProperties;
+import com.yueyou.probe.config.ProbeProperties;
 import java.time.Duration;
 
 /**

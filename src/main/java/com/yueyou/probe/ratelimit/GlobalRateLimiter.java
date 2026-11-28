@@ -1,5 +1,6 @@
 package com.yueyou.probe.ratelimit;
 
+import com.yueyou.probe.config.RateLimitProperties;
 import java.time.Clock;
 
 import org.springframework.stereotype.Component;

@@ -435,11 +435,11 @@ Retry-After: 1
 | `ratelimit/TokenBucket.java` | 52 | 令牌桶算法：补充、扣减、空闲判定 |
 | `ratelimit/IpRateLimiter.java` | 67 | `@Component`；`ConcurrentHashMap` 管理、容量上限、空闲回收 |
 | `ratelimit/GlobalRateLimiter.java` | 28 | `@Component`；全局单桶（整机吞吐上限） |
-| `ratelimit/RateLimitProperties.java` | 58 | 配置绑定 + 参数校验（record + `@DefaultValue`，不可变） |
+| `config/RateLimitProperties.java` | 58 | 配置绑定 + 参数校验（record + `@DefaultValue`，不可变） |
 | `ratelimit/RateLimitFilter.java` | 117 | HTTP 边界：先 IP 后全局、写 429 |
 | `service/ProbeService.java` | 59 | 并发闸门（`Semaphore(64, fair)`）+ 503 |
 | `service/ServerBusyException.java` | 12 | 闸门拒绝异常 |
-| `service/ProbeProperties.java` | 74 | `probe.*` 配置（含 `limits.max-inflight`） |
+| `config/ProbeProperties.java` | 74 | `probe.*` 配置（含 `limits.max-inflight`） |
 | `test/.../IpRateLimiterTest.java` | 152 | 算法与并发用例 |
 | `test/.../GlobalRateLimiterTest.java` | 66 | 全局桶用例 |
 | `test/.../ProbeServiceTest.java` | 130 | 并发闸门用例 |

@@ -13,7 +13,7 @@
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
 | 自研 TCP 探测（无第三方探测库） | ✅ 完成 | JDK `Socket`，DNS 与连接分离，多 IP 回退 |
-| 结果语义化（6 种状态） | ✅ 完成 | 区分「端口没开」和「网络不通」 |
+| 结果语义化（7 种状态） | ✅ 完成 | 区分「端口没开」「网络不通」「未执行」 |
 | HTTP 接口 | ✅ 完成 | `POST /api/v1/probe`（单目标）、`POST /api/v1/probes`（批量），均为 JSON body |
 | 参数校验与错误响应 | ✅ 完成 | RFC 9457 `ProblemDetail` |
 | 测试（真实 + 虚拟 + 端到端） | ✅ 68 个用例 | 见第 7 节 |
@@ -23,7 +23,7 @@
 | 任务存储 / 异步查询 | ⬜ 未开始 | 计划：内存 + TTL |
 | 指标 / 健康检查 | ⬜ 未开始 | 未引入 actuator |
 
-代码量：主代码 1280 行（26 个文件），测试 1410 行（15 个文件）。
+代码量：主代码 1342 行（28 个文件），测试 1427 行（15 个文件）。
 
 限流（L1）的完整设计、参数推导与验证方式见 [rate-limit.md](rate-limit.md)。
 
@@ -48,8 +48,10 @@
 
 ```
 src/main/java/com/yueyou/probe
-├── TcpProbeServiceApplication.java   启动类
+├── TcpProbeServiceApplication.java   启动类（@SpringBootApplication + @ConfigurationPropertiesScan）
 ├── config/
+│   ├── ProbeProperties.java          probe.*（超时 + limits 嵌套，含校验）
+│   ├── RateLimitProperties.java      probe.ratelimit.*（含校验）
 │   ├── ClockConfig.java              Clock bean（限流器注入，测试可换假时钟）
 │   └── OpenApiConfig.java            OpenAPI 元信息（标题/版本/说明）
 ├── controller/
@@ -57,60 +59,65 @@ src/main/java/com/yueyou/probe
 │   └── ApiExceptionHandler.java      统一 4xx / 503 错误响应
 ├── dto/
 │   ├── ProbeRequest.java             单次请求模型（host/port/timeoutMs）
-│   ├── ProbeResponse.java            单次结果载荷（扁平 JSON）
+│   ├── ProbeResponse.java            单次结果载荷（6 字段）
 │   ├── BatchProbeRequest.java        批量请求体
 │   └── BatchProbeResponse.java       批量响应（保序 + 汇总）
 ├── domain/
 │   ├── ProbeTarget.java              目标值对象（含校验与归一化）
-│   ├── ProbeStatus.java              结果状态枚举
+│   ├── ProbeStatus.java              7 种结果状态
 │   └── ProbeResult.java              一次探测的完整结果
-├── service/
-│   ├── TcpProbe.java                 探测能力接口
-│   ├── ProbeService.java             并发闸门（Semaphore）+ 503
-│   ├── ProbeBatchService.java        批量调度：虚拟线程 + 批内并发 + 请求预算
+├── service/                          接口 + 规则 + 异常
+│   ├── ProbeService.java             单目标编排接口
+│   ├── ProbeBatchService.java        批量编排接口
+│   ├── TcpProbe.java                 单目标探测能力接口
+│   ├── ProbeTimeouts.java            超时规则（缺省 / 截断 / 拒绝）
 │   ├── ServerBusyException.java      闸门拒绝
-│   ├── ProbeTimeouts.java            超时解析规则（默认值 / 上限 / 非法值）
-│   ├── ProbeProperties.java          probe.* 配置（超时 + limits 嵌套，含校验）
-│   └── impl/
-│       ├── SocketTcpProbe.java       自研实现（@Service）
-│       └── SocketFactory.java        包内可见的 socket 创建接缝（可测性）
+│   └── impl/                         所有实现（@Service）
+│       ├── ProbeServiceImpl.java     并发闸门（Semaphore）+ 503
+│       ├── ProbeBatchServiceImpl.java 批量调度：虚拟线程 + 批内并发 + 预算
+│       ├── SocketTcpProbe.java       JDK Socket 探测实现
+│       └── SocketFactory.java        包内可见的 socket 创建接缝
 └── ratelimit/
-    ├── TokenBucket.java              令牌桶算法（单桶锁、惰性补充）
-    ├── IpRateLimiter.java            ConcurrentHashMap<IP, 桶> + 容量 + 回收
+    ├── RateLimitFilter.java          Filter 层：先 IP 后全局，429 + Retry-After
+    ├── IpRateLimiter.java            每 IP 一个桶（ConcurrentHashMap）
     ├── GlobalRateLimiter.java        全局单桶（整机吞吐上限）
-    ├── Decision.java                 判定结果（allowed/remaining/retryAfter）
-    ├── RateLimitProperties.java      probe.ratelimit.* 配置（record + @DefaultValue）
-        └── RateLimitFilter.java          Filter 层：先 IP 后全局，429 + Retry-After
+    ├── TokenBucket.java              令牌桶算法（单桶锁、惰性补充）
+    └── Decision.java                 判定结果（allowed/remaining/retryAfter）
 ```
 
-分层依赖方向：`controller → service → domain`，`ratelimit` 是横切关注点（被 `controller` 之前的过滤器使用），只依赖 `domain` 之外的 JDK 与 Spring Web；`dto` 只被 `controller` 使用，`domain` 不依赖任何上层、也不含 Spring 或 JSON 注解。
+分层依赖方向：`controller → service（接口）→ service.impl（实现）→ domain`；`ratelimit` 是横切关注点（在 `controller` 之前的 Filter 层），只依赖 `config` 与 Spring Web；`config` 被各层读取、自身不依赖业务包；`dto` 只被 `controller` 使用，`domain` 不依赖任何上层、也不含 Spring 或 JSON 注解。
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| config/ClockConfig.java | 17 | 提供 Clock bean（限流器注入，测试可换假时钟） |
-| config/OpenApiConfig.java | 31 | OpenAPI 文档元信息（Swagger UI 顶部展示） |
+| `config/ProbeProperties.java` | 74 | `probe.*` 配置（超时 + limits 嵌套），校验在紧凑构造器 |
+| `config/RateLimitProperties.java` | 58 | `probe.ratelimit.*` 配置，校验在紧凑构造器 |
+| `config/ClockConfig.java` | 17 | 提供 `Clock` bean（限流器注入，测试可换假时钟） |
+| `config/OpenApiConfig.java` | 31 | OpenAPI 文档元信息（Swagger UI 顶部展示） |
 | `controller/ProbeController.java` | 88 | 两个 POST 入口：请求模型 → 领域对象 → 服务调用 → DTO |
 | `controller/ApiExceptionHandler.java` | 49 | 参数/领域异常 → 400；服务繁忙 → 503 `ProblemDetail` |
-| `dto/ProbeRequest.java` | 30 | 单次请求模型（查询参数绑定），`toTarget()` 完成校验 |
-| `dto/ProbeResponse.java` | 34 | 扁平化响应（6 字段，无冗余），`from(ProbeResult)` 映射 |
-| `dto/BatchProbeRequest.java` | 30 | 批量请求体（targets / timeoutMs / concurrency） |
-| `dto/BatchProbeResponse.java` | 35 | 批量响应（connected / skipped / durationMs / results） |
-| `domain/ProbeTarget.java` | 44 | 归一化 + 校验（host/port 的**唯一**规则来源） |
-| `domain/ProbeStatus.java` | 29 | 7 种结果状态（含批量专用的 `SKIPPED`） |
+| `dto/ProbeRequest.java` | 38 | 单次请求模型（host/port/timeoutMs），`toTarget()` 完成校验 |
+| `dto/ProbeResponse.java` | 44 | 扁平化响应（6 字段，无冗余），`from(ProbeResult)` 映射 |
+| `dto/BatchProbeRequest.java` | 39 | 批量请求体（targets / timeoutMs / concurrency） |
+| `dto/BatchProbeResponse.java` | 40 | 批量响应（connected / skipped / durationMs / results） |
+| `domain/ProbeTarget.java` | 48 | 归一化 + 校验（host/port 的**唯一**规则来源） |
+| `domain/ProbeStatus.java` | 27 | 7 种结果状态（含批量专用的 `SKIPPED`） |
 | `domain/ProbeResult.java` | 32 | 结果 + 工厂方法（防止语义误用） |
-| `service/TcpProbe.java` | 24 | 接口约定（失败不抛异常） |
-| `service/ProbeService.java` | 64 | 全局在途闸门（`Semaphore`）+ 503；`@Service` |
-| `service/ProbeTimeouts.java` | 40 | 超时解析：缺省 2000、上限 10000、`<=0` 拒绝 |
-| `service/ProbeBatchService.java` | 127 | 批量调度：虚拟线程、批内并发、请求级预算 |
-| `service/impl/SocketTcpProbe.java` | 115 | 探测引擎 |
-| `service/impl/SocketFactory.java` | 16 | 测试接缝 |
-| `ratelimit/*`（5 个文件，338 行） | 338 | IP + 全局令牌桶限流（见 [rate-limit.md](rate-limit.md)） |
+| `service/ProbeService.java` | 32 | 单目标编排**接口**（probe / availablePermits / maxInflight） |
+| `service/ProbeBatchService.java` | 31 | 批量编排**接口**（probeAll） |
+| `service/TcpProbe.java` | 24 | 探测能力**接口**（失败不抛异常） |
+| `service/ProbeTimeouts.java` | 41 | 超时规则：缺省 2000、上限 10000、`<=0` 拒绝 |
+| `service/ServerBusyException.java` | 12 | 闸门拒绝（→ 503） |
+| `service/impl/ProbeServiceImpl.java` | 64 | 全局在途闸门（`Semaphore`）+ 503 |
+| `service/impl/ProbeBatchServiceImpl.java` | 122 | 批量调度：虚拟线程、批内并发、请求级预算 |
+| `service/impl/SocketTcpProbe.java` | 115 | 探测引擎：DNS 分离、多 IP 回退、资源释放 |
+| `service/impl/SocketFactory.java` | 16 | 包内可见的 socket 创建接缝（可测性） |
+| `ratelimit/*`（5 个文件，283 行） | 283 | IP + 全局令牌桶限流（见 [rate-limit.md](rate-limit.md)） |
 
 ---
 
 ## 4. 领域模型
 
-### 4.1 `ProbeStatus`：6 种状态
+### 4.1 `ProbeStatus`：7 种状态
 
 把「不通」拆成 5 种可操作的原因，而不是笼统一个 `FAILED`：
 

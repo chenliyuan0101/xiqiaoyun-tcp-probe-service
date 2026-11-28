@@ -1,5 +1,6 @@
 package com.yueyou.probe.ratelimit;
 
+import com.yueyou.probe.config.RateLimitProperties;
 import java.time.Clock;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;

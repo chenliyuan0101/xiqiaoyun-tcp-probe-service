@@ -90,7 +90,12 @@ class SocketTcpProbeRealTest {
         try (ServerSocket server = new ServerSocket(0, 8, InetAddress.getLoopbackAddress())) {
             ProbeResult result = probe.probe(new ProbeTarget("127.0.0.1", server.getLocalPort()), Duration.ofMillis(0));
 
-            assertThat(result.status()).isEqualTo(ProbeStatus.CONNECTED);
+            // 0 被夹到 1ms：本机握手通常来得及（CONNECTED），机器繁忙时也可能刚好超时（TIMEOUT）。
+            // 这里真正要守住的是"不会把 0 当成无限等待"——所以断言耗时上界，而不是死盯状态。
+            assertThat(result.latencyMs())
+                    .as("0 超时必须被夹到最小预算，而不是无限等待")
+                    .isLessThan(500);
+            assertThat(result.status()).isIn(ProbeStatus.CONNECTED, ProbeStatus.TIMEOUT);
         } catch (IOException e) {
             throw new AssertionError("failed to start local server", e);
         }

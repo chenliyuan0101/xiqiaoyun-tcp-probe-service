@@ -244,15 +244,14 @@ com.yueyou.probe
 ├── controller/     ProbeController、ApiExceptionHandler（HTTP 边界，只做校验/编解码）
 ├── dto/            请求与响应对象（record），如 ProbeRequest、ProbeResponse
 ├── domain/         ProbeTarget、ProbeStatus、ProbeResult（值对象与枚举，不依赖框架）
-├── service/        TcpProbe（探测接口）、ProbeBatchService（批量调度 + 并发闸门）
-├── service/impl/   SocketTcpProbe（JDK Socket 自研实现，@Service）
+├── service/        接口 + 规则：ProbeService、ProbeBatchService、TcpProbe、ProbeTimeouts
+├── service/impl/   实现：ProbeServiceImpl、ProbeBatchServiceImpl、SocketTcpProbe
 ├── ratelimit/      TokenBucket、RateLimitFilter（自研令牌桶）
-├── task/           ProbeTaskStore（内存 + TTL 清理）
-├── config/         ProbeProperties、ExecutorConfig、WebConfig
+├── config/         ProbeProperties、RateLimitProperties、ClockConfig、OpenApiConfig
 └── support/        通用工具（当前仅 test 作用域的测试报告器）
 ```
 
-分层依赖方向：`controller → service → domain`，`service/impl` 只依赖 `domain`；`domain` 不允许反向依赖任何上层包，也不引入 Spring 注解。
+分层依赖方向：`controller → service（接口）→ service.impl（实现）→ domain`；`domain` 不允许反向依赖任何上层包，也不引入 Spring 注解。
 
 规范：构造器注入、`final` 字段、`record` 做 DTO、Lombok 仅用于消样板（不用于数据类）、无静态可变状态（除常量）、异常不吞（要么处理要么带上下文抛出）。
 

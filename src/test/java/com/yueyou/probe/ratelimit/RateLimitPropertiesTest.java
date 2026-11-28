@@ -1,5 +1,6 @@
 package com.yueyou.probe.ratelimit;
 
+import com.yueyou.probe.config.RateLimitProperties;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
