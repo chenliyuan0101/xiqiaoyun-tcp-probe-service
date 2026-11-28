@@ -16,21 +16,21 @@ import org.junit.jupiter.api.Test;
 /**
  * 真实公网域名的连通用例：验证"域名 -> 解析 -> 连接 -> CONNECTED"整条链路。
  *
- * <p>与 {@link SocketTcpProbeRealTest} 的区别：那边用本机 IP 和本地 socket，结果完全确定；
+ * <p>与 {@link TcpProbeImplRealTest} 的区别：那边用本机 IP 和本地 socket，结果完全确定；
  * 这边依赖外网，因此在 DNS 不可用（离线/内网隔离）时用 {@code assumeTrue} 跳过，不制造假失败。
  *
  * <p>排除方式：{@code mvn test -DexcludedGroups=online}。
  */
 @Tag("real")
 @Tag("online")
-class SocketTcpProbeOnlineTest {
+class TcpProbeImplOnlineTest {
 
     /** 默认 www.baidu.com，可用 -Dprobe.online.host=xxx 覆盖（也方便演示 SKIP 分支）。 */
     private static final String PUBLIC_HOST = System.getProperty("probe.online.host", "www.baidu.com");
     private static final int HTTPS_PORT = 443;
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
 
-    private final TcpProbe probe = new SocketTcpProbe();
+    private final TcpProbe probe = new TcpProbeImpl();
 
     @Test
     void resolvesRealDomainAndConnects() {

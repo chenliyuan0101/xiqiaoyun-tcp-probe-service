@@ -18,20 +18,20 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
- * 虚拟测试：通过 {@link SocketFactory} 注入受控 socket，不碰任何网络，穷举"异常到状态"的映射。
+ * 虚拟测试：通过 {@link TcpProbeImpl.SocketFactory} 注入受控 socket，不碰任何网络，穷举"异常到状态"的映射。
  *
- * <p>与 {@link SocketTcpProbeRealTest}（真实连接）互补：真实用例证明"确实能连上/被拒绝"，
+ * <p>与 {@link TcpProbeImplRealTest}（真实连接）互补：真实用例证明"确实能连上/被拒绝"，
  * 这里证明"每一种失败都被归到了正确的状态"，包括真实环境很难刻意构造的分支。
  */
 @Tag("stub")
-class SocketTcpProbeStubTest {
+class TcpProbeImplStubTest {
 
     private static final ProbeTarget LOOPBACK_TARGET = new ProbeTarget("127.0.0.1", 8080);
     private static final Duration TIMEOUT = Duration.ofSeconds(1);
 
     @Test
     void reportsRefusedForConnectionRefusedMessage() {
-        TcpProbe probe = new SocketTcpProbe(() ->
+        TcpProbe probe = new TcpProbeImpl(() ->
                 stubSocket(new ConnectException("Connection refused: connect"), new AtomicBoolean()));
 
         ProbeResult result = probe.probe(LOOPBACK_TARGET, TIMEOUT);
@@ -43,7 +43,7 @@ class SocketTcpProbeStubTest {
     @Test
     void treatsNonRefusedConnectExceptionAsUnreachable() {
         // 有些平台的 ConnectException 描述的是"连接超时/无响应"，语义上是不可达而不是端口没开
-        TcpProbe probe = new SocketTcpProbe(() ->
+        TcpProbe probe = new TcpProbeImpl(() ->
                 stubSocket(new ConnectException("Connection timed out: no further information"), new AtomicBoolean()));
 
         ProbeResult result = probe.probe(LOOPBACK_TARGET, TIMEOUT);
@@ -53,7 +53,7 @@ class SocketTcpProbeStubTest {
 
     @Test
     void reportsTimeoutForSocketTimeoutException() {
-        TcpProbe probe = new SocketTcpProbe(() ->
+        TcpProbe probe = new TcpProbeImpl(() ->
                 stubSocket(new SocketTimeoutException("connect timed out"), new AtomicBoolean()));
 
         ProbeResult result = probe.probe(LOOPBACK_TARGET, TIMEOUT);
@@ -64,7 +64,7 @@ class SocketTcpProbeStubTest {
 
     @Test
     void reportsUnreachableForNoRouteToHost() {
-        TcpProbe probe = new SocketTcpProbe(() ->
+        TcpProbe probe = new TcpProbeImpl(() ->
                 stubSocket(new NoRouteToHostException("No route to host"), new AtomicBoolean()));
 
         ProbeResult result = probe.probe(LOOPBACK_TARGET, TIMEOUT);
@@ -74,7 +74,7 @@ class SocketTcpProbeStubTest {
 
     @Test
     void reportsUnreachableForOtherIoFailure() {
-        TcpProbe probe = new SocketTcpProbe(() ->
+        TcpProbe probe = new TcpProbeImpl(() ->
                 stubSocket(new IOException("connection reset by peer"), new AtomicBoolean()));
 
         ProbeResult result = probe.probe(LOOPBACK_TARGET, TIMEOUT);
@@ -85,7 +85,7 @@ class SocketTcpProbeStubTest {
 
     @Test
     void reportsUnreachableWhenSocketCannotBeCreated() {
-        TcpProbe probe = new SocketTcpProbe(() -> {
+        TcpProbe probe = new TcpProbeImpl(() -> {
             throw new IOException("too many open files");
         });
 
@@ -98,7 +98,7 @@ class SocketTcpProbeStubTest {
     @Test
     void closesSocketEvenWhenConnectFails() {
         AtomicBoolean closed = new AtomicBoolean(false);
-        TcpProbe probe = new SocketTcpProbe(() ->
+        TcpProbe probe = new TcpProbeImpl(() ->
                 stubSocket(new ConnectException("Connection refused: connect"), closed));
 
         probe.probe(LOOPBACK_TARGET, TIMEOUT);

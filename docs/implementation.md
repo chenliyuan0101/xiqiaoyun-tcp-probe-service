@@ -23,7 +23,7 @@
 | 任务存储 / 异步查询 | ⬜ 未开始 | 计划：内存 + TTL |
 | 指标 / 健康检查 | ⬜ 未开始 | 未引入 actuator |
 
-代码量：主代码 1342 行（28 个文件），测试 1427 行（15 个文件）。
+代码量：主代码 1337 行（27 个文件），测试 1427 行（15 个文件）。
 
 限流（L1）的完整设计、参数推导与验证方式见 [rate-limit.md](rate-limit.md)。
 
@@ -75,8 +75,7 @@ src/main/java/com/yueyou/probe
 │   └── impl/                         所有实现（@Service）
 │       ├── ProbeServiceImpl.java     并发闸门（Semaphore）+ 503
 │       ├── ProbeBatchServiceImpl.java 批量调度：虚拟线程 + 批内并发 + 预算
-│       ├── SocketTcpProbe.java       JDK Socket 探测实现
-│       └── SocketFactory.java        包内可见的 socket 创建接缝
+│       └── TcpProbeImpl.java         JDK Socket 探测实现（内含 SocketFactory 接缝）
 └── ratelimit/
     ├── RateLimitFilter.java          Filter 层：先 IP 后全局，429 + Retry-After
     ├── IpRateLimiter.java            每 IP 一个桶（ConcurrentHashMap）
@@ -109,8 +108,7 @@ src/main/java/com/yueyou/probe
 | `service/ServerBusyException.java` | 12 | 闸门拒绝（→ 503） |
 | `service/impl/ProbeServiceImpl.java` | 64 | 全局在途闸门（`Semaphore`）+ 503 |
 | `service/impl/ProbeBatchServiceImpl.java` | 122 | 批量调度：虚拟线程、批内并发、请求级预算 |
-| `service/impl/SocketTcpProbe.java` | 115 | 探测引擎：DNS 分离、多 IP 回退、资源释放 |
-| `service/impl/SocketFactory.java` | 16 | 包内可见的 socket 创建接缝（可测性） |
+| `service/impl/TcpProbeImpl.java` | 126 | 探测引擎：DNS 分离、多 IP 回退、资源释放；内含 `SocketFactory` 接缝 |
 | `ratelimit/*`（5 个文件，283 行） | 283 | IP + 全局令牌桶限流（见 [rate-limit.md](rate-limit.md)） |
 
 ---
@@ -215,17 +213,23 @@ Duration → millis
 
 ### 5.5 线程安全
 
-`SocketTcpProbe` 无实例可变状态，唯一的字段是不可变的 `SocketFactory`，因此天然线程安全，可被 Spring 单例复用、被多个请求线程并发调用。每个请求各自持有自己的 socket，没有共享资源。
+`TcpProbeImpl` 无实例可变状态，唯一的字段是不可变的 `SocketFactory` 接缝，因此天然线程安全，可被 Spring 单例复用、被多个请求线程并发调用。每个请求各自持有自己的 socket，没有共享资源。
 
-### 5.6 测试接缝 `SocketFactory`
+### 5.6 测试接缝 `SocketFactory`（嵌套在 `TcpProbeImpl` 内）
 
 ```java
-@FunctionalInterface
-interface SocketFactory { Socket create() throws IOException; }
+public final class TcpProbeImpl implements TcpProbe {
 
-public SocketTcpProbe() { this(Socket::new); }   // 生产路径，Spring 用这个
-SocketTcpProbe(SocketFactory factory) { ... }    // 包内可见，测试用
+    @FunctionalInterface
+    interface SocketFactory { Socket create() throws IOException; }   // 包内可见
+
+    public TcpProbeImpl() { this(Socket::new); }        // 生产路径，Spring 用这个
+    TcpProbeImpl(SocketFactory factory) { ... }         // 测试注入假 socket
+}
 ```
+
+为什么做成**嵌套接口**而不是独立文件：它是这个实现自己的可测性细节，不属于 `service` 的接口契约；
+放在类里还能让 `service/impl` 满足"只放 `*Impl` 类"的命名规则。
 
 存在的唯一理由：`new Socket()` 写死在方法里时，「连接被拒绝」「DNS 无法路由」这些分支只能靠真实网络触发，既慢又不稳定。注入工厂后，测试可以塞一个 `connect()` 直接抛指定异常的假 socket，把 7 条映射分支全部覆盖（见 7.3）。
 
@@ -444,7 +448,7 @@ Content-Type: application/json
 
 ### 7.2 用例清单
 
-**真实连接（8）** —— `SocketTcpProbeRealTest` + `SocketTcpProbeOnlineTest`
+**真实连接（8）** —— `TcpProbeImplRealTest` + `TcpProbeImplOnlineTest`
 
 | 用例 | 场景 | 断言 |
 | --- | --- | --- |
@@ -460,7 +464,7 @@ Content-Type: application/json
 
 | 测试类 | 数量 | 覆盖 |
 | --- | --- | --- |
-| `SocketTcpProbeStubTest` | 7 | 异常 → 状态映射：`refused`/`timed out`/`SocketTimeout`/`NoRouteToHost`/其它 `IOException`/socket 创建失败/失败路径也 `close()` |
+| `TcpProbeImplStubTest` | 7 | 异常 → 状态映射：`refused`/`timed out`/`SocketTimeout`/`NoRouteToHost`/其它 `IOException`/socket 创建失败/失败路径也 `close()` |
 | `ProbeControllerContractTest` | 5 | 7 字段 JSON 契约、默认超时、上限截断、`timeoutMs=0` → 400、服务繁忙 → 503 + `Retry-After` |
 | `ProbeControllerBatchContractTest` | 7 | 批量保序与汇总、空 targets、端口越界、非法 host 字符、`timeoutMs=0`、默认超时生效、JSON 语法错误 → 400 problem+json |
 | `ProbeServiceTest` | 5 | 闸门占满立即拒（<200ms）、许可数 2 时第三个被拒、异常/成功路径均归还许可、非法 `max-inflight` |
@@ -490,8 +494,8 @@ Content-Type: application/json
 ```
 [TEST] PASS stub              37ms  ProbeControllerContractTest.returnsCompleteJsonContract
 [TEST] PASS e2e              465ms  ProbeHttpEndToEndTest.probesRealListeningPortOverHttp
-[TEST] PASS online+real       32ms  SocketTcpProbeOnlineTest.resolvesRealDomainAndConnects
-[TEST] PASS real               8ms  SocketTcpProbeRealTest.connectsToRealListener
+[TEST] PASS online+real       32ms  TcpProbeImplOnlineTest.resolvesRealDomainAndConnects
+[TEST] PASS real               8ms  TcpProbeImplRealTest.connectsToRealListener
 [TEST] 汇总：通过 25 / 跳过 0 / 失败 0，耗时 4.25s
 [TEST] 分类：e2e 6，online+real 1，real 7，stub 11
 ```
@@ -506,8 +510,8 @@ mvn test -Dgroups=real               # 只跑真实连接（8，约 0.5s）
 mvn test -Dgroups=stub               # 只跑虚拟测试（11，约 0.2s）
 mvn test -Dgroups=e2e                # 只跑真实 HTTP 端到端（6，约 2.5s）
 mvn test -DexcludedGroups=online     # 排除依赖公网的用例
-mvn test -Dtest=SocketTcpProbeStubTest              # 单个类
-mvn test -Dtest=SocketTcpProbeRealTest#connectsToRealListener   # 单个方法（参数化会跑两个输入）
+mvn test -Dtest=TcpProbeImplStubTest              # 单个类
+mvn test -Dtest=TcpProbeImplRealTest#connectsToRealListener   # 单个方法（参数化会跑两个输入）
 ```
 
 公网用例在 DNS 不可用时通过 `assumeTrue` 跳过（而不是失败），所以离线/内网环境下整套测试仍然绿。
@@ -550,7 +554,7 @@ curl.exe "http://localhost:8080/api/v1/probe?host=www.baidu.com&port=70000"
 | 校验放在 `ProbeTarget` | Controller 里逐个 `if` | 单一事实来源，批量接口复用同一规则；避免两处规则分叉 |
 | DTO 与 domain 分离 | 直接序列化 `ProbeResult` | 领域对象一旦加内部字段就会泄漏到 API；当前扁平结构也比嵌套 `target.host` 好用 |
 | 超时上限「截断」 | 超限返回 400 | 超时是性能参数，调用方传大值属正常诉求，截断比报错友好 |
-| 包内构造器注入 `SocketFactory` | 反射 mock / 静态工厂 | 不引入 mock 框架到生产代码；接缝最小（16 行），生产路径完全不变 |
+| 包内构造器注入 `TcpProbeImpl.SocketFactory` | 反射 mock / 静态工厂 | 不引入 mock 框架到生产代码；接缝最小（一个嵌套接口），生产路径完全不变 |
 | `nanoTime` 计时 | `currentTimeMillis` | 避免系统校时导致耗时异常 |
 | Lombok 只用于构造器与日志 | 手写构造器 + `LoggerFactory` | 项目里值对象都是 `record`，Lombok 能省的样板本来就少；只在"纯赋值构造器"和 logger 声明上用它，避免 `@Data` 把不可变对象变回可变 |
 

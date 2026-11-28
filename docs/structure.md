@@ -46,11 +46,10 @@ tcp-probe-service/
 │   │   ├── TcpProbe.java                    单目标探测能力接口
 │   │   ├── ProbeTimeouts.java               超时规则（缺省 / 截断 / 拒绝）
 │   │   ├── ServerBusyException.java         闸门拒绝（→ 503）
-│   │   └── impl/                            所有实现（@Service）
+│   │   └── impl/                            所有实现（类名一律 接口名+Impl，@Service）
 │   │       ├── ProbeServiceImpl.java        并发闸门（Semaphore）+ 503
 │   │       ├── ProbeBatchServiceImpl.java   批量：虚拟线程 + 批内并发 + 请求预算
-│   │       ├── SocketTcpProbe.java          JDK Socket 探测实现
-│   │       └── SocketFactory.java           包内接缝：创建 socket（可测性）
+│   │       └── TcpProbeImpl.java           JDK Socket 探测实现（内含 SocketFactory 接缝）
 │   └── ratelimit/                           限流：L1（IP + 全局 QPS）
 │       ├── RateLimitFilter.java             429 + Retry-After + X-RateLimit-*
 │       ├── IpRateLimiter.java               每 IP 一个桶（ConcurrentHashMap）
@@ -66,9 +65,9 @@ tcp-probe-service/
     │   ├── ProbeServiceTest.java             闸门：满了立即拒、异常也归还（stub）
     │   ├── ProbeBatchServiceTest.java        保序、批内并发、预算耗尽（stub）
     │   └── impl/                             探测引擎用例
-    │       ├── SocketTcpProbeRealTest.java   真实 socket（real）
-    │       ├── SocketTcpProbeOnlineTest.java 公网域名（real + online）
-    │       └── SocketTcpProbeStubTest.java   异常 → 状态映射（stub）
+    │       ├── TcpProbeImplRealTest.java   真实 socket（real）
+    │       ├── TcpProbeImplOnlineTest.java 公网域名（real + online）
+    │       └── TcpProbeImplStubTest.java   异常 → 状态映射（stub）
     ├── ratelimit/                            令牌桶 / 过滤器 / 配置绑定（stub）
     └── support/
         ├── TestProperties.java               测试用配置构造器
@@ -98,7 +97,7 @@ tcp-probe-service/
 controller ──▶ service（接口）──▶ service.impl（实现）──▶ domain
      │                                   │
      ▼                                   ▼
-   dto                             SocketTcpProbe → JDK Socket
+   dto                             TcpProbeImpl → JDK Socket
 
 service / ratelimit ──▶ config（读 ProbeProperties / RateLimitProperties）
 config              ──▶ 无（只被别的层读取）
@@ -123,7 +122,7 @@ Tomcat
          ├─ ProbeRequest.toTarget()        → ProbeTarget（校验）
          ├─ ProbeTimeouts.resolve(...)     → Duration（默认/截断）
          └─ ProbeService.probe(...)        ③ Semaphore.tryAcquire()
-             └─ SocketTcpProbe.probe(...)  ④ DNS 解析 → Socket.connect(timeout)
+             └─ TcpProbeImpl.probe(...)  ④ DNS 解析 → Socket.connect(timeout)
                  └─ ProbeResult            （异常 → ProbeStatus）
      └─ ProbeResponse.from(result)         → JSON
 ```
@@ -168,8 +167,7 @@ RateLimitFilter → ProbeController.probeBatch(...)
 | `ProbeService` / `ProbeServiceImpl` | 32 / 64 | 接口 + 实现：`Semaphore(64, fair)` 闸门，`finally` 归还许可 |
 | `ProbeBatchService` / `ProbeBatchServiceImpl` | 31 / 122 | 接口 + 实现：虚拟线程 + 批内并发 + 总预算 + 结果保序 |
 | `ProbeTimeouts` | 41 | `@Component`；超时规则（缺省/截断/拒绝），单次与批量共用 |
-| `SocketTcpProbe` | 115 | 探测引擎：DNS 分离、多 IP 回退、`nanoTime` 计时、资源释放 |
-| `SocketFactory` | 16 | 包内接缝，测试注入受控 socket |
+| `TcpProbeImpl` | 126 | 探测引擎：DNS 分离、多 IP 回退、`nanoTime` 计时；内含 `SocketFactory` 接缝 |
 | `ProbeTarget` | 48 | 归一化 + 校验（host/port 的唯一规则来源） |
 | `ProbeResult` | 32 | 结果 + 工厂方法（禁止 `failed(CONNECTED)`） |
 
@@ -186,7 +184,7 @@ TcpProbeServiceApplication
         └─ RateLimitProperties       probe.ratelimit.*
 
 业务 bean（组件扫描自动注册）
-   ├─ SocketTcpProbe   @Service  implements TcpProbe
+   ├─ TcpProbeImpl   @Service  implements TcpProbe
    ├─ ProbeService     @Service  许可数 = probe.limits.max-inflight（64）
    ├─ ProbeBatchService @Service 上限 20 / 并发 8 / 预算 10s
    ├─ ProbeTimeouts    @Component 默认 2000 / 上限 10000
@@ -270,10 +268,10 @@ probe:
 
 | Tag | 测试类 | 数量 | 依赖 |
 | --- | --- | --- | --- |
-| `real` | `SocketTcpProbeRealTest` | 7 | 本机 socket |
-| `real`+`online` | `SocketTcpProbeOnlineTest` | 1 | 公网 DNS（不可用则 SKIP） |
-| `stub` | `SocketTcpProbeStubTest`、`ProbeServiceTest`、`ProbeBatchServiceTest`、`ProbeControllerContractTest`、`ProbeControllerBatchContractTest`、`IpRateLimiterTest`、`GlobalRateLimiterTest`、`RateLimitFilterTest`、`RateLimitPropertiesTest` | 50 | 无网络 |
-| `e2e` | `ProbeHttpEndToEndTest` | 8 | 真 Tomcat（随机端口） |
+| `real` | `TcpProbeImplRealTest` | 7 | 本机 socket |
+| `real`+`online` | `TcpProbeImplOnlineTest` | 1 | 公网 DNS（不可用则 SKIP） |
+| `stub` | `TcpProbeImplStubTest`、`ProbeServiceTest`、`ProbeBatchServiceTest`、`ProbeControllerContractTest`、`ProbeControllerBatchContractTest`、`IpRateLimiterTest`、`GlobalRateLimiterTest`、`RateLimitFilterTest`、`RateLimitPropertiesTest` | 50 | 无网络 |
+| `e2e` | `ProbeHttpEndToEndTest` | 10 | 真 Tomcat（随机端口） |
 
 两条支撑：
 
@@ -294,7 +292,7 @@ mvn test -DexcludedGroups=online
 | 目标 | 需要改动 |
 | --- | --- |
 | 加一个探测接口 | `dto/` 加请求响应 → `controller/` 加方法（带 `@Operation`）→ （复用）`service/ProbeService` |
-| 加一种结果状态 | `domain/ProbeStatus` → `SocketTcpProbe` 的异常映射 → `data-model.md` 状态表 → 至少 1 个 stub 用例 |
+| 加一种结果状态 | `domain/ProbeStatus` → `TcpProbeImpl` 的异常映射 → `data-model.md` 状态表 → 至少 1 个 stub 用例 |
 | 调整限流参数 | 只改 `application.yaml`（`probe.ratelimit.*`），代码不动 |
 | 加一层限流（如目标级冷却） | 新建 `ratelimit/TargetCooldown` → `RateLimitFilter` 或 `ProbeBatchService` 中调用 → 配置项 + 用例 |
 | 调整并发/预算 | `application.yaml` 的 `probe.limits.*`；规则本身在 `ProbeBatchService` |

@@ -245,7 +245,7 @@ com.yueyou.probe
 ├── dto/            请求与响应对象（record），如 ProbeRequest、ProbeResponse
 ├── domain/         ProbeTarget、ProbeStatus、ProbeResult（值对象与枚举，不依赖框架）
 ├── service/        接口 + 规则：ProbeService、ProbeBatchService、TcpProbe、ProbeTimeouts
-├── service/impl/   实现：ProbeServiceImpl、ProbeBatchServiceImpl、SocketTcpProbe
+├── service/impl/   实现：ProbeServiceImpl、ProbeBatchServiceImpl、TcpProbeImpl
 ├── ratelimit/      TokenBucket、RateLimitFilter（自研令牌桶）
 ├── config/         ProbeProperties、RateLimitProperties、ClockConfig、OpenApiConfig
 └── support/        通用工具（当前仅 test 作用域的测试报告器）
@@ -300,7 +300,7 @@ mvn test -DexcludedGroups=online   # 排除依赖公网的用例
 | --- | --- | --- | --- |
 | 1.1 | 补依赖，`mvn -q compile` 通过 | `pom.xml` | 编译成功（R1 先解决） |
 | 1.2 | 领域模型 + `ProbeStatus` + 异常→状态映射 | `domain/` | 映射表单测通过 |
-| 1.3 | `SocketTcpProbeEngine`：DNS 分离、超时、`nanoTime` 计时、资源释放 | `probe/` | 本机 `ServerSocket` 靶子 3 种结果正确 |
+| 1.3 | `TcpProbeImpl`：DNS 分离、超时、`nanoTime` 计时、资源释放 | `probe/` | 本机 `ServerSocket` 靶子 3 种结果正确 |
 | 1.4 | 批量调度：虚拟线程 + 双 Semaphore + 结果保序 + 请求级预算 | `ProbeExecutor` | 20 目标 × 2s 超时不被无限拖长 |
 | 1.5 | 单测：探测引擎 + 映射 | `src/test` | `mvn test` 绿 |
 

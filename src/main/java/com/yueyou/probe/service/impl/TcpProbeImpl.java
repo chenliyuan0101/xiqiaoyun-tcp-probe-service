@@ -18,7 +18,7 @@ import java.util.Objects;
 import org.springframework.stereotype.Service;
 
 /**
- * 基于 JDK {@link Socket} 的 TCP 连接探测实现。
+ * {@link TcpProbe} 的实现：基于 JDK {@link Socket} 的 TCP 连接探测。
  *
  * <p>设计要点：
  * <ul>
@@ -32,7 +32,7 @@ import org.springframework.stereotype.Service;
  * <p>本类无状态、线程安全，可作为单例被并发复用。
  */
 @Service
-public final class SocketTcpProbe implements TcpProbe {
+public final class TcpProbeImpl implements TcpProbe {
 
     /** 允许的最小超时，避免 0 或负数导致 connect 永不超时。 */
     private static final int MIN_TIMEOUT_MILLIS = 1;
@@ -42,12 +42,12 @@ public final class SocketTcpProbe implements TcpProbe {
     private final SocketFactory socketFactory;
 
     /** 生产用构造器：socket 由 JDK 创建。Spring 通过这个无参构造器实例化。 */
-    public SocketTcpProbe() {
+    public TcpProbeImpl() {
         this(Socket::new);
     }
 
     /** 测试用构造器：注入受控 socket，隔离真实网络。 */
-    SocketTcpProbe(SocketFactory socketFactory) {
+    TcpProbeImpl(SocketFactory socketFactory) {
         this.socketFactory = Objects.requireNonNull(socketFactory, "socketFactory");
     }
 
@@ -126,5 +126,18 @@ public final class SocketTcpProbe implements TcpProbe {
     private static String messageOf(Exception e, String fallback) {
         String message = e.getMessage();
         return message == null || message.isBlank() ? fallback : message;
+    }
+
+    /**
+     * 创建 {@link Socket} 的接缝：生产用 {@code Socket::new}，测试注入受控 socket。
+     *
+     * <p>刻意做成**嵌套的包内接口**而不是独立文件：它是本实现自己的可测性细节，
+     * 不该出现在 {@code service} 接口包里；放在这里也让 {@code service.impl} 下保持
+     * "只有 {@code *Impl} 类"这一条命名规则。
+     */
+    @FunctionalInterface
+    interface SocketFactory {
+
+        Socket create() throws IOException;
     }
 }

@@ -21,15 +21,15 @@ import org.junit.jupiter.params.provider.ValueSource;
  * 真实连接测试：用真实的本地 socket 验证探测语义，不对被测类做任何 mock：
  * 起一个监听端口验证"通"（IP 与主机名两种写法），关掉端口验证"拒绝"，用 TEST-NET 地址验证超时。
  *
- * <p>不在这里重复验证"异常 → 状态"的映射——那是 {@link SocketTcpProbeStubTest} 的职责；
+ * <p>不在这里重复验证"异常 → 状态"的映射——那是 {@link TcpProbeImplStubTest} 的职责；
  * 也不重复验证 HTTP 契约——那是 {@code ProbeHttpEndToEndTest} 的职责。
  */
 @Tag("real")
-class SocketTcpProbeRealTest {
+class TcpProbeImplRealTest {
 
     private static final Duration TIMEOUT = Duration.ofMillis(800);
 
-    private final TcpProbe probe = new SocketTcpProbe();
+    private final TcpProbe probe = new TcpProbeImpl();
 
     @ParameterizedTest(name = "host={0}")
     @ValueSource(strings = {"127.0.0.1", "localhost"})
