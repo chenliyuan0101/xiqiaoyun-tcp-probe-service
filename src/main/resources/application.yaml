@@ -15,6 +15,12 @@ probe:
   limits:
     # 同时允许执行的探测数；吞吐 ≈ max-inflight / p99 单次耗时
     max-inflight: 64
+    # 单次批量请求最多多少个目标
+    max-targets-per-request: 20
+    # 批量请求未指定 concurrency 时的批内并发度
+    default-concurrency: 8
+    # 批量请求总预算，超出后剩余目标标 SKIPPED，保证接口不会被拖到分钟级
+    request-deadline: 10s
 
   # 按来源 IP 的令牌桶限流（第一层防护）
   ratelimit:

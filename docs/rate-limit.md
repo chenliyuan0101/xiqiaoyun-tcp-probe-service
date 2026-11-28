@@ -96,7 +96,7 @@ if (bucket == null) {
 ## 4. 一次请求的判定
 
 ```
-GET /api/v1/probe?host=...&port=...
+POST /api/v1/probe  {"host":...,"port":...}
       │
       ▼
 RateLimitFilter（Order = HIGHEST_PRECEDENCE + 10）

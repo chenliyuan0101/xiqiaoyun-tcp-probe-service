@@ -4,10 +4,9 @@ import com.yueyou.probe.service.ServerBusyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
-import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /**
  * 统一错误响应：把"请求不合法"转成 {@code 400}，把"服务已满"转成 {@code 503}。
@@ -18,6 +17,9 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
  *   <li>{@code 429} 也不走这里——限流发生在 Filter 层，在 DispatcherServlet 之外；</li>
  *   <li>服务端未知异常交给 Spring 默认处理，避免把堆栈细节泄露给调用方。</li>
  * </ul>
+ *
+ * <p>两个接口都是 {@code POST + JSON body}，所以这里只处理"请求体"相关的错误，
+ * 不再处理 query 参数缺失/类型不匹配（那类分支已随 GET 一起移除）。
  */
 @RestControllerAdvice
 public class ApiExceptionHandler {
@@ -28,10 +30,10 @@ public class ApiExceptionHandler {
         return badRequest(e.getMessage());
     }
 
-    /** 缺少必填参数，或参数类型不对（如 port=abc）。 */
-    @ExceptionHandler({MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class})
-    public ProblemDetail onBadParameter(Exception e) {
-        return badRequest(e.getMessage());
+    /** 请求体不是合法 JSON，或字段类型不匹配（如 {@code "port":"abc"}）。 */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ProblemDetail onUnreadableBody(HttpMessageNotReadableException e) {
+        return badRequest("malformed JSON request body or invalid field type");
     }
 
     /** 在途探测数已达上限：快速失败，让调用方可以立刻换实例或退避重试。 */

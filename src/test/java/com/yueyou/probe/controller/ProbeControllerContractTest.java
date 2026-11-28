@@ -2,7 +2,7 @@ package com.yueyou.probe.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -10,7 +10,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeTarget;
+import com.yueyou.probe.service.ProbeBatchService;
 import com.yueyou.probe.service.ProbeService;
+import com.yueyou.probe.service.ProbeTimeouts;
 import com.yueyou.probe.service.TcpProbe;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
@@ -19,14 +21,16 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 /**
  * Controller 的虚拟测试，只负责两件在 HTTP 端到端用例里**验证不了**的事：
  *
  * <ol>
- *   <li>JSON 字段级契约（七个字段一一核对）；</li>
+ *   <li>JSON 字段级契约（6 个字段一一核对）；</li>
  *   <li>超时参数的默认值与上限截断——需要拿到真实传给引擎的 {@link Duration}，只能靠桩探针捕获。</li>
  * </ol>
  *
@@ -47,19 +51,20 @@ class ProbeControllerContractTest {
         };
 
         ProbeService service = new ProbeService(stubProbe, 64);
-        mockMvc = MockMvcBuilders.standaloneSetup(new ProbeController(service, 2000, 10_000))
+        ProbeBatchService batchService = new ProbeBatchService(service, 20, 8, Duration.ofSeconds(5));
+        mockMvc = MockMvcBuilders
+                .standaloneSetup(new ProbeController(service, batchService, new ProbeTimeouts(2000, 10_000)))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .build();
     }
 
     @Test
     void returnsCompleteJsonContract() throws Exception {
-        mockMvc.perform(get("/api/v1/probe").param("host", "www.baidu.com").param("port", "443"))
+        mockMvc.perform(json("{\"host\":\"www.baidu.com\",\"port\":443}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.host").value("www.baidu.com"))
                 .andExpect(jsonPath("$.port").value(443))
                 .andExpect(jsonPath("$.status").value("CONNECTED"))
-                .andExpect(jsonPath("$.connected").value(true))
                 .andExpect(jsonPath("$.latencyMs").value(12))
                 .andExpect(jsonPath("$.resolvedIp").value("93.184.216.34"))
                 .andExpect(jsonPath("$.error").isEmpty());
@@ -67,7 +72,7 @@ class ProbeControllerContractTest {
 
     @Test
     void usesDefaultTimeoutWhenOmitted() throws Exception {
-        mockMvc.perform(get("/api/v1/probe").param("host", "www.baidu.com").param("port", "443"))
+        mockMvc.perform(json("{\"host\":\"www.baidu.com\",\"port\":443}"))
                 .andExpect(status().isOk());
 
         assertThat(receivedTimeout.get()).isEqualTo(Duration.ofMillis(2000));
@@ -75,8 +80,7 @@ class ProbeControllerContractTest {
 
     @Test
     void clampsTimeoutToConfiguredMaximum() throws Exception {
-        mockMvc.perform(get("/api/v1/probe")
-                        .param("host", "www.baidu.com").param("port", "443").param("timeoutMs", "60000"))
+        mockMvc.perform(json("{\"host\":\"www.baidu.com\",\"port\":443,\"timeoutMs\":60000}"))
                 .andExpect(status().isOk());
 
         assertThat(receivedTimeout.get()).isEqualTo(Duration.ofMillis(10_000));
@@ -84,9 +88,15 @@ class ProbeControllerContractTest {
 
     @Test
     void rejectsNonPositiveTimeout() throws Exception {
-        mockMvc.perform(get("/api/v1/probe")
-                        .param("host", "www.baidu.com").param("port", "443").param("timeoutMs", "0"))
+        mockMvc.perform(json("{\"host\":\"www.baidu.com\",\"port\":443,\"timeoutMs\":0}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void rejectsMalformedJson() throws Exception {
+        mockMvc.perform(json("{not-json"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail", containsString("malformed JSON")));
     }
 
     /** 并发已满：必须返回 503 + Retry-After，而不是 500 或长时间挂住。 */
@@ -105,8 +115,9 @@ class ProbeControllerContractTest {
         };
 
         ProbeService busyService = new ProbeService(blocking, 1);
+        ProbeBatchService busyBatchService = new ProbeBatchService(busyService, 20, 8, Duration.ofSeconds(5));
         MockMvc busyMockMvc = MockMvcBuilders
-                .standaloneSetup(new ProbeController(busyService, 2000, 10_000))
+                .standaloneSetup(new ProbeController(busyService, busyBatchService, new ProbeTimeouts(2000, 10_000)))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .build();
 
@@ -116,7 +127,7 @@ class ProbeControllerContractTest {
         holder.start();
         assertThat(insideProbe.await(5, TimeUnit.SECONDS)).isTrue();
 
-        busyMockMvc.perform(get("/api/v1/probe").param("host", "127.0.0.1").param("port", "1"))
+        busyMockMvc.perform(json("{\"host\":\"127.0.0.1\",\"port\":1}"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(header().string("Retry-After", "1"))
                 .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
@@ -124,5 +135,9 @@ class ProbeControllerContractTest {
 
         release.countDown();
         holder.join(5_000);
+    }
+
+    private static MockHttpServletRequestBuilder json(String body) {
+        return post("/api/v1/probe").contentType(MediaType.APPLICATION_JSON).content(body);
     }
 }

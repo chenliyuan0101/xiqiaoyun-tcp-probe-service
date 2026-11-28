@@ -7,6 +7,10 @@ import java.util.regex.Pattern;
  *
  * <p>构造时即完成归一化与校验，因此进入探测引擎的目标一定合法；
  * 非法输入以 {@link IllegalArgumentException} 在边界处快速失败。
+ *
+ * @param host 主机名或字面 IP；构造时 {@code trim}、剥掉 IPv6 的方括号、
+ *             长度 ≤ 253、字符集限 {@code [A-Za-z0-9._:-\[\]]}；不允许空白
+ * @param port 端口，取值 1–65535（含端点）
  */
 public record ProbeTarget(String host, int port) {
 

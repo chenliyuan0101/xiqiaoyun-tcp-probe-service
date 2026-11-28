@@ -14,16 +14,16 @@
 | --- | --- | --- |
 | 自研 TCP 探测（无第三方探测库） | ✅ 完成 | JDK `Socket`，DNS 与连接分离，多 IP 回退 |
 | 结果语义化（6 种状态） | ✅ 完成 | 区分「端口没开」和「网络不通」 |
-| HTTP 接口 | ✅ 完成 | `GET /api/v1/probe`，单目标 |
+| HTTP 接口 | ✅ 完成 | `POST /api/v1/probe`（单目标）、`POST /api/v1/probes`（批量），均为 JSON body |
 | 参数校验与错误响应 | ✅ 完成 | RFC 9457 `ProblemDetail` |
-| 测试（真实 + 虚拟 + 端到端） | ✅ 50 个用例 | 见第 7 节 |
-| 批量探测 | ⬜ 未开始 | 计划中的 `POST /api/v1/probes` |
+| 测试（真实 + 虚拟 + 端到端） | ✅ 68 个用例 | 见第 7 节 |
+| 批量探测 | ✅ 完成 | `POST /api/v1/probes`：虚拟线程并发、批内并发闸门、请求级预算、结果保序 |
 | 限流（L1：IP 与全局 QPS） | ✅ 完成 | 令牌桶 + `ConcurrentHashMap`；先 IP 后全局，429 + `Retry-After` + `X-RateLimit-Scope` |
 | 限流（L2：全局在途探测数） | ✅ 完成 | `Semaphore(64, fair)` + `ProbeService`，503 + `Retry-After` |
 | 任务存储 / 异步查询 | ⬜ 未开始 | 计划：内存 + TTL |
 | 指标 / 健康检查 | ⬜ 未开始 | 未引入 actuator |
 
-代码量：主代码 847 行（21 个文件），测试 1045 行（12 个文件）。
+代码量：主代码 1282 行（28 个文件），测试 1346 行（14 个文件）。
 
 限流（L1）的完整设计、参数推导与验证方式见 [rate-limit.md](rate-limit.md)。
 
@@ -49,11 +49,16 @@
 ```
 src/main/java/com/yueyou/probe
 ├── TcpProbeServiceApplication.java   启动类
+├── config/
+│   └── OpenApiConfig.java            OpenAPI 元信息（标题/版本/说明）
 ├── controller/
-│   ├── ProbeController.java          HTTP 入口，单次探测
-│   └── ApiExceptionHandler.java      统一 4xx 错误响应
+│   ├── ProbeController.java          HTTP 入口：POST /probe（单次）+ POST /probes（批量）
+│   └── ApiExceptionHandler.java      统一 4xx / 503 错误响应
 ├── dto/
-│   └── ProbeResponse.java            对外响应载荷（扁平 JSON）
+│   ├── ProbeRequest.java             单次请求模型（host/port/timeoutMs）
+│   ├── ProbeResponse.java            单次结果载荷（扁平 JSON）
+│   ├── BatchProbeRequest.java        批量请求体
+│   └── BatchProbeResponse.java       批量响应（保序 + 汇总）
 ├── domain/
 │   ├── ProbeTarget.java              目标值对象（含校验与归一化）
 │   ├── ProbeStatus.java              结果状态枚举
@@ -61,9 +66,12 @@ src/main/java/com/yueyou/probe
 ├── service/
 │   ├── TcpProbe.java                 探测能力接口
 │   ├── ProbeService.java             并发闸门（Semaphore）+ 503
+│   ├── ProbeBatchService.java        批量调度：虚拟线程 + 批内并发 + 请求预算
 │   ├── ServerBusyException.java      闸门拒绝
+│   ├── ProbeTimeouts.java            超时解析规则（默认值 / 上限 / 非法值）
+│   ├── ProbeTimeoutProperties.java   probe.default-timeout-ms、probe.max-timeout-ms
 │   ├── ProbeLimitsProperties.java    probe.limits.* 配置
-│   ├── ProbeServiceConfig.java       装配
+│   ├── ProbeServiceConfig.java       装配（超时规则 / 闸门 / 批量调度）
 │   └── impl/
 │       ├── SocketTcpProbe.java       自研实现（@Service）
 │       └── SocketFactory.java        包内可见的 socket 创建接缝（可测性）
@@ -81,13 +89,20 @@ src/main/java/com/yueyou/probe
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `controller/ProbeController.java` | 57 | 解析参数 → 构造目标 → 调引擎 → 转 DTO |
-| `controller/ApiExceptionHandler.java` | 32 | 参数/领域异常 → 400 `ProblemDetail` |
-| `dto/ProbeResponse.java` | 28 | 扁平化响应，`from(ProbeResult)` 映射 |
+| `config/OpenApiConfig.java` | 31 | OpenAPI 文档元信息（Swagger UI 顶部展示） |
+| `controller/ProbeController.java` | 91 | 两个 POST 入口：请求模型 → 领域对象 → 服务调用 → DTO |
+| `controller/ApiExceptionHandler.java` | 49 | 参数/领域异常 → 400；服务繁忙 → 503 `ProblemDetail` |
+| `dto/ProbeRequest.java` | 30 | 单次请求模型（查询参数绑定），`toTarget()` 完成校验 |
+| `dto/ProbeResponse.java` | 34 | 扁平化响应（6 字段，无冗余），`from(ProbeResult)` 映射 |
+| `dto/BatchProbeRequest.java` | 30 | 批量请求体（targets / timeoutMs / concurrency） |
+| `dto/BatchProbeResponse.java` | 35 | 批量响应（connected / skipped / durationMs / results） |
 | `domain/ProbeTarget.java` | 44 | 归一化 + 校验（host/port 的**唯一**规则来源） |
-| `domain/ProbeStatus.java` | 21 | 6 种结果状态 |
+| `domain/ProbeStatus.java` | 29 | 7 种结果状态（含批量专用的 `SKIPPED`） |
 | `domain/ProbeResult.java` | 32 | 结果 + 工厂方法（防止语义误用） |
 | `service/TcpProbe.java` | 24 | 接口约定（失败不抛异常） |
+| `service/ProbeService.java` | 59 | 全局在途闸门（`Semaphore`）+ 503 |
+| `service/ProbeTimeouts.java` | 35 | 超时解析：缺省 2000、上限 10000、`<=0` 拒绝 |
+| `service/ProbeBatchService.java` | 140 | 批量调度：虚拟线程、批内并发、请求级预算 |
 | `service/impl/SocketTcpProbe.java` | 115 | 探测引擎 |
 | `service/impl/SocketFactory.java` | 16 | 测试接缝 |
 | `ratelimit/*`（7 个文件，351 行） | 351 | IP + 全局令牌桶限流（见 [rate-limit.md](rate-limit.md)） |
@@ -214,39 +229,49 @@ SocketTcpProbe(SocketFactory factory) { ... }    // 包内可见，测试用
 
 ## 6. HTTP 层
 
+> 字段级契约（请求/响应/错误/枚举取值/兼容性规则）集中维护在 [data-model.md](data-model.md)；目录与依赖结构见 [structure.md](structure.md)；本节只讲设计取舍。
+
 ### 6.1 接口
 
 ```
-GET /api/v1/probe?host={host}&port={port}[&timeoutMs={ms}]
+POST /api/v1/probe
+Content-Type: application/json
+
+{"host":"www.baidu.com","port":443,"timeoutMs":2000}
 ```
 
-| 参数 | 必填 | 说明 |
+| 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | `host` | 是 | 域名或字面 IP（IPv6 用 `[::1]` 或 `::1`） |
 | `port` | 是 | 1–65535 |
 | `timeoutMs` | 否 | 默认 2000，上限 10000，超出被截断 |
 
-响应 `200 OK`：
+请求体绑定为 `dto/ProbeRequest`，再由它的 `toTarget()` 转成领域对象——参数不再散落在方法签名上。
+
+响应 `200 OK`（6 个字段，无冗余）：
 
 ```json
 {
   "host": "www.baidu.com",
   "port": 443,
   "status": "CONNECTED",
-  "connected": true,
-  "latencyMs": 13,
+  "latencyMs": 16,
   "resolvedIp": "36.152.44.93",
   "error": null
 }
 ```
 
-| 字段 | 说明 |
-| --- | --- |
-| `status` | 6 种状态之一，机器判断用 |
-| `connected` | 布尔便捷字段，等价于 `status == CONNECTED` |
-| `latencyMs` | 本次探测耗时（含 DNS 解析与连接尝试） |
-| `resolvedIp` | 实际尝试连接的 IP；DNS 失败时为 `null` |
-| `error` | 失败原因的人类可读描述；成功时为 `null` |
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `host` | string | 归一化后的目标主机（去空白、IPv6 去方括号） |
+| `port` | int | 目标端口 |
+| `status` | enum | 7 种状态之一（见 4.1），**判断是否连通只看它** |
+| `latencyMs` | long | 本次探测耗时（含 DNS 解析与连接尝试）；`SKIPPED` 时为 0 |
+| `resolvedIp` | string \| null | 实际尝试连接的 IP；DNS 失败或未执行时为 `null` |
+| `error` | string \| null | 失败原因的可读描述；成功时为 `null` |
+
+> 早先版本还有一个 `connected` 布尔字段，已删除：它与 `status == CONNECTED` 表达同一件事，
+> 两个字段一旦不一致（例如以后新增状态），调用方无法判断该信哪个。
 
 ### 6.2 状态码约定（重要）
 
@@ -277,12 +302,113 @@ GET /api/v1/probe?host={host}&port={port}[&timeoutMs={ms}]
 | `MissingServletRequestParameterException` | 缺少 `host` / `port` |
 | `MethodArgumentTypeMismatchException` | `port=abc` 这类类型错误 |
 
-### 6.4 为什么用 GET
+### 6.4 为什么两个接口都用 POST
 
-探测是**只读**操作：不改服务端状态、可重复、幂等，因此用 `GET` + query 参数最自然——浏览器能直接打开，`curl` 一条命令就能验证，也不需要 Content-Type。等做批量探测时，目标数量上去了、URL 装不下，才换成 `POST /api/v1/probes` + JSON body。
+单次探测原本是 `GET /api/v1/probe`（只读、幂等，用 GET 也说得通），现已统一为 `POST`。取舍如下：
+
+| 维度 | GET + query | **POST + JSON（当前）** |
+| --- | --- | --- |
+| 与批量接口一致性 | 调用方要维护两套拼参逻辑 | 一套：都是 `{"host","port","timeoutMs"}` |
+| 参数扩展 | 加字段就要动 URL、改文档 | 加字段只加 JSON key，向后兼容 |
+| 敏感内容 | 落在 URL 里，会被日志/代理记录 | 在 body 里，不进访问日志 |
+| 浏览器直开 | 可以 | 不行（需要 `curl` 或前端） |
+| 缓存语义 | 天然可缓存 | 不缓存（探测结果本来就有时效性） |
+
+最终选择统一 POST，理由是**一致性与可演进性优先于“浏览器能直接打开”这点便利**：
+两个接口的参数结构本来就一样（目标 + 超时），统一后调用方只需一套客户端封装；
+而且探测接口未来要加字段（比如 `retries`、`sourceInterface`），body 扩展比 query 扩展干净得多。
+
+代价也明确：不能用浏览器地址栏直接验证，且 `GET /api/v1/probe` 现在返回 `405`（有 e2e 用例守着）。
+这属于有意的破坏性变更，已在 [data-model.md](data-model.md) 的兼容性表里标注。
+
+### 6.5 批量接口
+
+```
+POST /api/v1/probes
+Content-Type: application/json
+```
+
+```json
+{
+  "targets": [
+    {"host": "www.baidu.com", "port": 443},
+    {"host": "127.0.0.1", "port": 1},
+    {"host": "no-such-host.invalid", "port": 80}
+  ],
+  "timeoutMs": 1500,
+  "concurrency": 8
+}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `targets` | 是 | 1–20 个目标（上限可配 `probe.limits.max-targets-per-request`） |
+| `timeoutMs` | 否 | 单目标连接超时，默认 2000、上限 10000 |
+| `concurrency` | 否 | 批内并发度，默认 8；超过目标数时自动收敛 |
+
+响应 `200 OK`（实测，4 个顶层字段）：
+
+```json
+{
+  "connected": 1,
+  "skipped": 0,
+  "durationMs": 23,
+  "results": [
+    {"host":"www.baidu.com","port":443,"status":"CONNECTED","latencyMs":14,
+     "resolvedIp":"36.152.44.93","error":null},
+    {"host":"127.0.0.1","port":1,"status":"REFUSED","latencyMs":0,
+     "resolvedIp":"127.0.0.1","error":"Connection refused: getsockopt"},
+    {"host":"no-such-host.invalid","port":80,"status":"DNS_FAILURE","latencyMs":8,
+     "resolvedIp":null,"error":"cannot resolve host: no-such-host.invalid"}
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `connected` | int | 状态为 `CONNECTED` 的目标数，用于判断"是否全部可达" |
+| `skipped` | int | 状态为 `SKIPPED` 的目标数（预算耗尽 / 服务繁忙 / 中断），用于判断"有没有漏测" |
+| `durationMs` | long | 整批耗时 |
+| `results` | array | 每目标一个 `ProbeResponse` 结构相同的对象，**顺序与请求一致**；总数即 `results.size()` |
+
+> 早先版本有 `requested` 字段，已删除：它就是 `results.size()`，属于重复计数。
+
+三条关键约定：
+
+1. **结果保序**：`results[i]` 严格对应 `targets[i]`，调用方不需要比对 IP/端口；
+2. **部分失败不影响整体**：某个目标没执行（预算耗尽 / 服务繁忙 / 处于冷却）时标 `SKIPPED` 并给出原因，其余照常返回；
+3. **整批有总预算**：默认 10 秒（`probe.limits.request-deadline`），超出的目标标 `SKIPPED`，接口不会被 20 个不可达目标拖到几十秒。
+
+超过上限时返回 `400`，与单接口风格一致：
+
+```json
+{"detail":"too many targets: 21, at most 20","status":400,"title":"Bad Request"}
+```
+
+**为什么是同步而不是"提交任务 + 轮询"**：当前上限 20 个目标、总预算 10 秒，同步返回对调用方最简单，也省掉一套任务存储与 TTL 清理；如果将来出现"上千目标、分钟级"的需求，再演进成异步任务模型（`202` + `probeId` + 轮询），接口形态可以共存。
 
 ---
 
+### 6.6 接口文档（SpringDoc + Swagger UI）
+
+| 地址 | 内容 |
+| --- | --- |
+| `/v3/api-docs` | OpenAPI 3.1 JSON（可被 Postman / Apifox 直接导入） |
+| `/swagger-ui/index.html` | 交互式文档；`/swagger-ui.html` 会 302 过去 |
+
+依赖：`org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1`（Boot 4 需 springdoc 3.x，2.x 只支持 Boot 3）。
+
+文档内容来源分两处：
+
+- **结构**由代码自动推导：record 字段 → `components.schemas`，`@PostMapping` → `paths`，枚举 → `allowableValues`；
+- **语义**由注解补充：`@Tag`（分组）、`@Operation`（摘要/说明）、`@Schema(description/example)`（字段含义与示例）。
+
+刻意没做的事：
+
+1. **不加 `springdoc-openapi-maven-plugin`** —— 文档是运行期产物，构建期生成会与代码不同步；
+2. **不把文档路径计入限流** —— `RateLimitFilter` 里排除 `/swagger-ui`、`/v3/api-docs`、`/actuator`。
+   Swagger UI 一个页面要并发拉十几个静态资源，算进配额的话打开一次文档就把自己的额度打光了
+   （有 `RateLimitFilterTest.doesNotLimitDocumentationPaths` 守着这个行为）。
 ## 7. 测试
 
 ### 7.1 三条线
@@ -290,8 +416,8 @@ GET /api/v1/probe?host={host}&port={port}[&timeoutMs={ms}]
 | 分类 | 标记 | 数量 | 证明什么 |
 | --- | --- | --- | --- |
 | 真实连接 | `@Tag("real")` | 8 | 确实连得上、确实被拒绝、域名确实解析 |
-| Stub 虚拟 | `@Tag("stub")` | 11 | 每种失败都被归到正确状态、资源不泄漏、超时参数行为 |
-| 真实 HTTP 端到端 | `@Tag("e2e")` | 6 | 起真 Tomcat + 真 `HttpClient`，报文/状态码与线上一致 |
+| Stub 虚拟 | `@Tag("stub")` | 50 | 每种失败都被归到正确状态、资源不泄漏、限流/闸门/批量调度行为 |
+| 真实 HTTP 端到端 | `@Tag("e2e")` | 10 | 起真 Tomcat + 真 `HttpClient`，报文/状态码与线上一致 |
 
 三类用例不互相替代：
 
@@ -324,21 +450,19 @@ GET /api/v1/probe?host={host}&port={port}[&timeoutMs={ms}]
 | `normalizesAndValidatesTargetsBeforeProbing` | `[::1]`、空 host、空格、`; rm -rf /`、端口 0/65536 | 归一化为 `::1`；非法输入构造期抛异常 |
 | `resolvesRealDomainAndConnects` | `www.baidu.com:443`（公网） | `CONNECTED`、记录 IP、秒级返回 |
 
-**Stub 虚拟（11）**
+**Stub 虚拟（48）**
 
-| 用例 | 桩行为 | 断言 |
+| 测试类 | 数量 | 覆盖 |
 | --- | --- | --- |
-| `reportsRefusedForConnectionRefusedMessage` | `ConnectException("Connection refused: connect")` | `REFUSED` |
-| `treatsNonRefusedConnectExceptionAsUnreachable` | `ConnectException("Connection timed out…")` | `UNREACHABLE` |
-| `reportsTimeoutForSocketTimeoutException` | `SocketTimeoutException` | `TIMEOUT`，错误含超时毫秒 |
-| `reportsUnreachableForNoRouteToHost` | `NoRouteToHostException` | `UNREACHABLE` |
-| `reportsUnreachableForOtherIoFailure` | `IOException("connection reset by peer")` | `UNREACHABLE` |
-| `reportsUnreachableWhenSocketCannotBeCreated` | 工厂直接抛 `IOException` | `UNREACHABLE` |
-| `closesSocketEvenWhenConnectFails` | 记录 `close()` 的假 socket | 失败路径也 `close()` |
-| `returnsCompleteJsonContract` | 可编程桩探针 | 7 个 JSON 字段逐一核对 |
-| `usesDefaultTimeoutWhenOmitted` | 同上 | 实际传入 2000ms |
-| `clampsTimeoutToConfiguredMaximum` | 同上 | `timeoutMs=60000` 被截断为 10000ms |
-| `rejectsNonPositiveTimeout` | 同上 | `timeoutMs=0` → 400 |
+| `SocketTcpProbeStubTest` | 7 | 异常 → 状态映射：`refused`/`timed out`/`SocketTimeout`/`NoRouteToHost`/其它 `IOException`/socket 创建失败/失败路径也 `close()` |
+| `ProbeControllerContractTest` | 5 | 7 字段 JSON 契约、默认超时、上限截断、`timeoutMs=0` → 400、服务繁忙 → 503 + `Retry-After` |
+| `ProbeControllerBatchContractTest` | 7 | 批量保序与汇总、空 targets、端口越界、非法 host 字符、`timeoutMs=0`、默认超时生效、JSON 语法错误 → 400 problem+json |
+| `ProbeServiceTest` | 5 | 闸门占满立即拒（<200ms）、许可数 2 时第三个被拒、异常/成功路径均归还许可、非法 `max-inflight` |
+| `ProbeBatchServiceTest` | 5 | 结果保序（慢目标在前也不乱序）、批内并发 ≤ concurrency、预算耗尽 → `SKIPPED`、服务繁忙 → `SKIPPED`、空/超量批量 → 400 |
+| `IpRateLimiterTest` | 8 | 突发耗尽、时间恢复、`Retry-After` 取整、IP 隔离、空闲回收、容量上限、10 线程并发不超发、配置校验 |
+| `GlobalRateLimiterTest` | 4 | 全局桶突发耗尽、时间恢复、`Retry-After` 取整、配置校验 |
+| `RateLimitFilterTest` | 5 | 放行 + 头、`scope=ip`、`scope=global`（跨 IP 生效）、IP 隔离、`enabled=false` |
+| `RateLimitPropertiesTest` | 2 | `@DefaultValue` 生效、8 项属性可覆盖 |
 
 **真实 HTTP 端到端（6）** —— `ProbeHttpEndToEndTest`，`@SpringBootTest(RANDOM_PORT)` + JDK `HttpClient`
 
@@ -444,7 +568,7 @@ curl.exe "http://localhost:8080/api/v1/probe?host=www.baidu.com&port=70000"
 
 | 优先级 | 任务 | 涉及 | 对应 plan |
 | --- | --- | --- | --- |
-| P0 | 批量探测 `POST /api/v1/probes` + 虚拟线程 + 并发闸门 + 结果保序 | `ProbeBatchService`、`dto/`、`controller/` | 4.1、5.2 |
+| P1 | 目标级冷却（同一 `host:port` 5 秒内不重复探测） | `service/ProbeBatchService` | 5.4 |
 | P0 | 请求级总预算：`targets × timeout` 超限时剩余目标标 `SKIPPED` | 同上 | 5.1 |
 | P1 | 令牌桶限流（按 IP 的 QPS + burst）+ 429 + `Retry-After` | `ratelimit/` | 5.3 |
 | P1 | 异步任务模型（提交返回 ID、轮询结果、内存 TTL 存储） | `task/` | 4.1、4.2 |

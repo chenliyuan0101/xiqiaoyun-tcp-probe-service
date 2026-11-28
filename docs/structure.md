@@ -1,0 +1,289 @@
+# 项目结构说明
+
+> 面向"要在这个仓库里改点东西"的人：目录怎么分、依赖往哪走、一次请求经过哪些类、改某个功能要动哪些文件。
+> 其他文档：[implementation.md](implementation.md)（设计与取舍）｜ [data-model.md](data-model.md)（字段契约）｜ [rate-limit.md](rate-limit.md)（限流）｜ [plan.md](plan.md)（实施计划）
+
+---
+
+## 1. 一句话
+
+一个 Spring Boot 单体，**五层**：HTTP 入口（`controller`）→ 报文模型（`dto`）→ 业务编排（`service`）→ 领域模型（`domain`）→ 自研探测引擎（`service.impl`）；
+限流（`ratelimit`）作为横切关注点挂在最前面。
+
+---
+
+## 2. 目录树
+
+```
+tcp-probe-service/
+├── pom.xml                      Spring Boot 4.2.0 / Java 21 / 6 个直接依赖（无 Lombok、无第三方探测库）
+├── mvnw / mvnw.cmd              Maven Wrapper（本机已装 3.9.11，可不用）
+├── docs/                        文档（见第 10 节）
+├── src/main/resources/
+│   └── application.yaml         全部可调参数（端口、超时、闸门、限流）
+├── src/main/java/com/yueyou/probe/
+│   ├── TcpProbeServiceApplication.java     启动类（@SpringBootApplication）
+│   ├── config/
+│   │   └── OpenApiConfig.java               OpenAPI 元信息（/v3/api-docs、/swagger-ui）
+│   ├── controller/                          HTTP 边界：取参、调服务、转 DTO
+│   │   ├── ProbeController.java             POST /api/v1/probe（单次）、POST /api/v1/probes（批量）
+│   │   └── ApiExceptionHandler.java         @RestControllerAdvice：400 / 503
+│   ├── dto/                                 HTTP 契约：请求/响应载荷（纯数据 + 映射）
+│   │   ├── ProbeRequest.java                host / port / timeoutMs
+│   │   ├── ProbeResponse.java               6 字段扁平响应
+│   │   ├── BatchProbeRequest.java           targets / timeoutMs / concurrency
+│   │   └── BatchProbeResponse.java          connected / skipped / durationMs / results
+│   ├── domain/                              领域模型：值对象与枚举（零框架依赖）
+│   │   ├── ProbeTarget.java                 host + port，构造即校验
+│   │   ├── ProbeStatus.java                 7 种结果状态
+│   │   └── ProbeResult.java                 单次结果 + 工厂方法
+│   ├── service/                             业务编排：超时规则、并发闸门、批量调度
+│   │   ├── TcpProbe.java                    探测能力接口（单目标）
+│   │   ├── ProbeService.java                全局在途闸门（Semaphore）+ 503
+│   │   ├── ProbeBatchService.java           批量：虚拟线程 + 批内并发 + 请求预算
+│   │   ├── ProbeTimeouts.java               超时解析：默认 2000 / 上限 10000
+│   │   ├── ProbeTimeoutProperties.java      probe.default-timeout-ms / max-timeout-ms
+│   │   ├── ProbeLimitsProperties.java       probe.limits.*
+│   │   ├── ProbeServiceConfig.java          装配三个 bean
+│   │   ├── ServerBusyException.java         闸门拒绝（→ 503）
+│   │   └── impl/
+│   │       ├── SocketTcpProbe.java          自研引擎（@Service）
+│   │       └── SocketFactory.java           包内接缝：创建 socket（可测性）
+│   └── ratelimit/                           限流：L1（IP + 全局 QPS）
+│       ├── RateLimitFilter.java             429 + Retry-After + X-RateLimit-*
+│       ├── IpRateLimiter.java               每 IP 一个桶（ConcurrentHashMap）
+│       ├── GlobalRateLimiter.java           全局单桶
+│       ├── TokenBucket.java                 令牌桶算法（单桶锁、惰性补充）
+│       ├── Decision.java                    判定结果
+│       ├── RateLimitProperties.java         probe.ratelimit.*
+│       └── RateLimitConfig.java             装配两个限流器
+└── src/test/java/com/yueyou/probe/
+    ├── controller/                           Web 契约 + 真实 HTTP 端到端
+    │   ├── ProbeControllerContractTest.java  单次：JSON 契约、超时、503（stub）
+    │   ├── ProbeControllerBatchContractTest.java     批量：保序、汇总、400（stub）
+    │   └── ProbeHttpEndToEndTest.java        真 Tomcat + 真 HttpClient（e2e）
+    ├── service/
+    │   ├── ProbeServiceTest.java             闸门：满了立即拒、异常也归还（stub）
+    │   ├── ProbeBatchServiceTest.java        保序、批内并发、预算耗尽（stub）
+    │   └── impl/
+    │       ├── SocketTcpProbeRealTest.java   真实 socket（real）
+    │       ├── SocketTcpProbeOnlineTest.java 公网域名（real + online）
+    │       └── SocketTcpProbeStubTest.java   异常 → 状态映射（stub）
+    ├── ratelimit/                            令牌桶 / 过滤器 / 配置绑定（stub）
+    └── support/
+        ├── MutableClock.java                 可推进的测试时钟
+        └── ConsoleTestReporter.java          逐条打印测试结果（SPI 注册）
+```
+
+测试资源：`src/test/resources/META-INF/services/org.junit.platform.launcher.TestExecutionListener`（注册上面的报告器）。
+
+---
+
+## 3. 包的职责边界
+
+| 包 | 放什么 | 不放什么 | 允许依赖 |
+| --- | --- | --- | --- |
+| `controller` | 取参、构造领域对象、调 service、转 DTO、异常映射 | 业务规则、直接建 socket | `service`、`domain`、`dto` |
+| `dto` | 请求/响应载荷、`from(ProbeResult)` 这类纯映射 | 业务逻辑、领域校验、Spring 注解 | `domain`（只读引用） |
+| `domain` | 值对象、枚举、不变量 | 框架注解、JSON 注解、上层包 | 仅 JDK |
+| `service` | 编排：超时解析、并发闸门、批量调度 | HTTP 概念（状态码、DTO） | `domain`、`service.impl` |
+| `service.impl` | 真实探测：socket、DNS、异常 → 状态映射 | 限流、并发策略 | `domain` |
+| `ratelimit` | 令牌桶、Filter、配置 | 业务逻辑 | `domain`（仅用状态枚举无关部分）、Spring Web |
+| `config` | 框架级配置（当前只有 OpenAPI 元信息） | 业务逻辑、请求处理 | Spring（`@Configuration`） |
+
+### 依赖方向（硬规则）
+
+```
+controller ──▶ service ──▶ service.impl
+     │            │
+     ▼            ▼
+   dto  ──────▶ domain
+
+ratelimit ──▶ (Spring Web + JDK)，不反向依赖 controller/service
+```
+
+三条不可违反的规则：
+
+1. **`domain` 不 import 任何上层包**——可以用 `grep -r "import com.yueyou.probe.controller" src/main/java/com/yueyou/probe/domain` 验证，必须为空；
+2. **`dto` 不出现业务判断**——只允许字段、构造器、`from(...)` 映射；
+3. **`service` 不认识 HTTP**——不返回 `ResponseEntity`、不抛 `HttpStatusException`（自定义 `ServerBusyException` 由 `controller` 翻译成 503）。
+
+---
+
+## 4. 一次请求经过哪些类
+
+### 4.1 单次探测 `POST /api/v1/probe`
+
+```
+Tomcat
+ └─ RateLimitFilter                ① IP 桶 → ② 全局桶；超限直接 429，不进 MVC
+     └─ ProbeController            @RequestBody → ProbeRequest
+         ├─ ProbeRequest.toTarget()        → ProbeTarget（校验）
+         ├─ ProbeTimeouts.resolve(...)     → Duration（默认/截断）
+         └─ ProbeService.probe(...)        ③ Semaphore.tryAcquire()
+             └─ SocketTcpProbe.probe(...)  ④ DNS 解析 → Socket.connect(timeout)
+                 └─ ProbeResult            （异常 → ProbeStatus）
+     └─ ProbeResponse.from(result)         → JSON
+```
+
+失败路径：
+
+| 位置 | 抛出 | 谁处理 | 结果 |
+| --- | --- | --- | --- |
+| `RateLimitFilter` | — | 自己写响应 | `429` + `Retry-After` |
+| `ProbeRequest.toTarget()` | `IllegalArgumentException` | `ApiExceptionHandler` | `400` |
+| Jackson 反序列化 | `HttpMessageNotReadableException` | 同上 | `400` |
+| `ProbeService` | `ServerBusyException` | 同上 | `503` + `Retry-After: 1` |
+| 引擎内部 | 无（吞成状态） | — | `200` + `status` |
+
+### 4.2 批量探测 `POST /api/v1/probes`
+
+```
+RateLimitFilter → ProbeController.probeBatch(...)
+    ├─ toTargets(request)              → List<ProbeTarget>（逐个校验）
+    └─ ProbeBatchService.probeAll(...)
+         ├─ Semaphore(concurrency)     批内并发
+         ├─ 虚拟线程 × N               每个目标一个虚拟线程
+         │    └─ ProbeService.probe    ④ 与单次共用同一个全局闸门
+         └─ deadline（默认 10s）超时    → SKIPPED
+    └─ BatchProbeResponse.of(...)      connected / skipped / durationMs / results（保序）
+```
+
+关键点：批量**没有**自己的闸门，它复用 `ProbeService` 的全局许可；批内 `concurrency` 只是防止一个请求把全局许可全占掉。
+
+---
+
+## 5. 关键类一览
+
+| 类 | 行数 | 一句话 |
+| --- | --- | --- |
+| `RateLimitFilter` | 104 | 先 IP 后全局的两层限流，429 + `X-RateLimit-Scope` |
+| `IpRateLimiter` | 79 | `ConcurrentHashMap<IP, TokenBucket>` + 容量上限 + 空闲回收 |
+| `GlobalRateLimiter` | 30 | 单桶，挡"多 IP 分布式刷" |
+| `TokenBucket` | 52 | 补充/扣减/取整，`Retry-After` 唯一来源 |
+| `ProbeController` | 84 | 两个 POST 入口（单次 + 批量），只做取参、转领域对象、转 DTO |
+| `ApiExceptionHandler` | 49 | 400（非法输入）+ 503（服务繁忙） |
+| `ProbeService` | 59 | `Semaphore(64, fair)` 闸门，`finally` 归还许可 |
+| `ProbeBatchService` | 140 | 虚拟线程 + 批内并发 + 总预算 + 结果保序 |
+| `ProbeTimeouts` | 35 | 超时规则（缺省/截断/拒绝），单次与批量共用 |
+| `SocketTcpProbe` | 115 | 探测引擎：DNS 分离、多 IP 回退、`nanoTime` 计时、资源释放 |
+| `SocketFactory` | 16 | 包内接缝，测试注入受控 socket |
+| `ProbeTarget` | 48 | 归一化 + 校验（host/port 的唯一规则来源） |
+| `ProbeResult` | 32 | 结果 + 工厂方法（禁止 `failed(CONNECTED)`） |
+
+---
+
+## 6. 装配关系
+
+```
+application.yaml
+   ├─ probe.*                    → ProbeTimeoutProperties / ProbeLimitsProperties
+   └─ probe.ratelimit.*          → RateLimitProperties
+
+ProbeServiceConfig  (@Configuration)
+   ├─ @EnableConfigurationProperties(ProbeTimeoutProperties, ProbeLimitsProperties)
+   ├─ @Bean ProbeTimeouts          默认 2000 / 上限 10000
+   ├─ @Bean ProbeService           许可数 = probe.limits.max-inflight（64）
+   └─ @Bean ProbeBatchService      上限 20 / 并发 8 / 预算 10s
+
+RateLimitConfig  (@Configuration)
+   ├─ @EnableConfigurationProperties(RateLimitProperties)
+   ├─ @Bean IpRateLimiter          qps 10 / burst 20 / 跟踪 1 万 IP
+   └─ @Bean GlobalRateLimiter      qps 200 / burst 400
+
+RateLimitFilter  (@Component, Order = HIGHEST_PRECEDENCE + 10)
+```
+
+为什么用 `@Bean` 而不是在类上打 `@Service`：许可数、并发度、预算、时钟都是构造参数，显式装配让"这个对象用什么参数创建"一眼可见，测试也能直接 `new` 出不同组合。
+
+---
+
+## 7. 配置项（按 yaml 结构）
+
+```yaml
+server.port: 8080
+probe:
+  default-timeout-ms: 2000     # timeoutMs 缺省
+  max-timeout-ms: 10000        # timeoutMs 上限（截断）
+  limits:
+    max-inflight: 64           # 全局在途探测数 → 503
+    max-targets-per-request: 20
+    default-concurrency: 8
+    request-deadline: 10s      # 批量总预算 → SKIPPED
+  ratelimit:
+    enabled: true
+    qps-per-ip: 10 / burst-per-ip: 20
+    global-qps: 200 / global-burst: 400
+    trust-forwarded-for: false
+    max-tracked-ips: 10000 / idle-ttl: 10m
+```
+
+字段含义与调优公式见 [data-model.md](data-model.md) 第 8 节与 [rate-limit.md](rate-limit.md) 第 5 节。
+
+---
+
+## 8. 测试布局
+
+| Tag | 测试类 | 数量 | 依赖 |
+| --- | --- | --- | --- |
+| `real` | `SocketTcpProbeRealTest` | 7 | 本机 socket |
+| `real`+`online` | `SocketTcpProbeOnlineTest` | 1 | 公网 DNS（不可用则 SKIP） |
+| `stub` | `SocketTcpProbeStubTest`、`ProbeServiceTest`、`ProbeBatchServiceTest`、`ProbeControllerContractTest`、`ProbeControllerBatchContractTest`、`IpRateLimiterTest`、`GlobalRateLimiterTest`、`RateLimitFilterTest`、`RateLimitPropertiesTest` | 49 | 无网络 |
+| `e2e` | `ProbeHttpEndToEndTest` | 8 | 真 Tomcat（随机端口） |
+
+两条支撑：
+
+- `support/MutableClock`：限流/超时类用例推进时间，不用 `Thread.sleep`；
+- `support/ConsoleTestReporter`：JUnit Platform 的 `TestExecutionListener`，用 `META-INF/services` 自动注册，逐条打印 `[TEST] PASS/FAIL` 与分类汇总。
+
+```powershell
+mvn test                      # 68 个
+mvn test -Dgroups=stub        # 只跑虚拟测试
+mvn test -Dgroups=e2e         # 只跑真实 HTTP
+mvn test -DexcludedGroups=online
+```
+
+---
+
+## 9. 改动指引（改 X 要动哪些文件）
+
+| 目标 | 需要改动 |
+| --- | --- |
+| 加一个探测接口 | `dto/` 加请求响应 → `controller/` 加方法（带 `@Operation`）→ （复用）`service/ProbeService` |
+| 加一种结果状态 | `domain/ProbeStatus` → `SocketTcpProbe` 的异常映射 → `data-model.md` 状态表 → 至少 1 个 stub 用例 |
+| 调整限流参数 | 只改 `application.yaml`（`probe.ratelimit.*`），代码不动 |
+| 加一层限流（如目标级冷却） | 新建 `ratelimit/TargetCooldown` → `RateLimitFilter` 或 `ProbeBatchService` 中调用 → 配置项 + 用例 |
+| 调整并发/预算 | `application.yaml` 的 `probe.limits.*`；规则本身在 `ProbeBatchService` |
+| 改响应字段 | `dto/` → 受影响的测试断言 → `data-model.md` 字段表与变更记录（注意兼容性） |
+| 换探测实现（如 NIO） | 只实现 `service/TcpProbe`，其余层不动 |
+
+---
+
+## 10. 文档地图
+
+| 文档 | 回答什么问题 | 什么时候看 |
+| --- | --- | --- |
+| `README.md`（待写） | 怎么跑起来、怎么验证 | 第一次接触项目 |
+| 本文 `structure.md` | 代码怎么组织、改哪里 | 动手改代码前 |
+| `implementation.md` | 做成了什么、为什么这么设计（含取舍表） | 想知道"为什么不用 GET/线程池/连接池" |
+| `data-model.md` | 字段、状态码、兼容性规则 | 对接接口 / 改 DTO |
+| `rate-limit.md` | 限流算法、参数推导、两层如何配平 | 调限流 / 被问限流怎么做 |
+| `plan.md` | 三天排期、风险、待办 | 了解项目边界与后续计划 |
+| `犀思云-试题.pdf` | 原始题目 | 对需求来源 |
+
+---
+
+## 11. 构建产物
+
+```
+target/
+├── classes/                          编译后的 class（含 application.yaml）
+├── test-classes/                     测试 class + META-INF/services
+├── surefire-reports/                 JUnit 原始报告（IDE/CI 解析用）
+└── tcp-probe-service-0.0.1-SNAPSHOT.jar   约 21 MB，java -jar 可直接启动
+```
+
+```powershell
+mvn clean package -DskipTests
+java -jar target/tcp-probe-service-0.0.1-SNAPSHOT.jar --server.port=8080
+```

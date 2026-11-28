@@ -21,7 +21,7 @@ import org.springframework.core.env.Environment;
  * 用 JDK {@link HttpClient} 发起真实 TCP 请求，验证报文与状态码。
  *
  * <p>与 {@link ProbeControllerContractTest} 的分工：那边用 standalone MockMvc 验证 Controller 自身逻辑（快、不启容器），
- * 这边验证"经过 Tomcat、序列化、异常处理"之后的真实线上行为（慢一点，但更接近调用方看到的）。
+ * 这边验证"经过 Tomcat、Jackson 反序列化、异常处理"之后的真实线上行为。
  *
  * <p>目标全部用本机端口构造，不依赖公网，结果确定。
  */
@@ -40,32 +40,28 @@ class ProbeHttpEndToEndTest {
     @Test
     void probesRealListeningPortOverHttp() throws Exception {
         try (ServerSocket listening = new ServerSocket(0, 8, InetAddress.getLoopbackAddress())) {
-            HttpResponse<String> response = get("/api/v1/probe?host=127.0.0.1&port=" + listening.getLocalPort());
+            HttpResponse<String> response = probe("127.0.0.1", listening.getLocalPort());
 
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.headers().firstValue("content-type").orElse("")).contains("application/json");
             assertThat(response.body())
                     .contains("\"status\":\"CONNECTED\"")
-                    .contains("\"connected\":true")
+                    .contains("\"latencyMs\":")
                     .contains("\"resolvedIp\":\"127.0.0.1\"");
         }
     }
 
     @Test
     void reportsRefusedForClosedPortOverHttp() throws Exception {
-        int closedPort = findFreePort();
-
-        HttpResponse<String> response = get("/api/v1/probe?host=127.0.0.1&port=" + closedPort);
+        HttpResponse<String> response = probe("127.0.0.1", findFreePort());
 
         assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.body())
-                .contains("\"status\":\"REFUSED\"")
-                .contains("\"connected\":false");
+        assertThat(response.body()).contains("\"status\":\"REFUSED\"");
     }
 
     @Test
     void rejectsIllegalPortOverHttp() throws Exception {
-        HttpResponse<String> response = get("/api/v1/probe?host=127.0.0.1&port=70000");
+        HttpResponse<String> response = postBody("{\"host\":\"127.0.0.1\",\"port\":70000}");
 
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(response.body()).contains("\"status\":400").contains("port must be in range 1..65535");
@@ -73,35 +69,93 @@ class ProbeHttpEndToEndTest {
 
     @Test
     void rejectsNonNumericPortOverHttp() throws Exception {
-        HttpResponse<String> response = get("/api/v1/probe?host=127.0.0.1&port=abc");
+        HttpResponse<String> response = postBody("{\"host\":\"127.0.0.1\",\"port\":\"abc\"}");
 
         assertThat(response.statusCode()).isEqualTo(400);
     }
 
     @Test
     void rejectsMissingHostOverHttp() throws Exception {
-        HttpResponse<String> response = get("/api/v1/probe?port=443");
+        HttpResponse<String> response = postBody("{\"port\":443}");
 
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(response.body()).contains("host");
     }
 
     @Test
+    void rejectsMissingPortOverHttp() throws Exception {
+        HttpResponse<String> response = postBody("{\"host\":\"127.0.0.1\"}");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.body()).contains("port is required");
+    }
+
+    @Test
     void rejectsIllegalHostCharactersOverHttp() throws Exception {
-        HttpResponse<String> response = get("/api/v1/probe?host=baidu.com%3B%20rm%20-rf%20%2F&port=443");
+        HttpResponse<String> response = postBody("{\"host\":\"baidu.com; rm -rf /\",\"port\":443}");
 
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(response.body()).contains("unsupported characters");
     }
 
-    private HttpResponse<String> get(String path) throws IOException, InterruptedException {
-        int port = Integer.parseInt(environment.getProperty("local.server.port"));
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://127.0.0.1:" + port + path))
-                .timeout(Duration.ofSeconds(10))
+    @Test
+    void rejectsGetOnPostEndpoint() throws Exception {
+        // 接口统一为 POST 后，GET 应当被拒绝（405）
+        HttpResponse<String> response = send(HttpRequest.newBuilder()
+                .uri(uri("/api/v1/probe"))
+                .timeout(Duration.ofSeconds(5))
                 .GET()
+                .build());
+
+        assertThat(response.statusCode()).isEqualTo(405);
+    }
+
+    @Test
+    void servesOpenApiDocument() throws Exception {
+        HttpResponse<String> response = get("/v3/api-docs");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body())
+                .contains("\"/api/v1/probe\"")
+                .contains("\"/api/v1/probes\"")
+                .contains("ProbeResponse");
+    }
+
+    @Test
+    void servesSwaggerUi() throws Exception {
+        HttpResponse<String> response = get("/swagger-ui/index.html");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body().toLowerCase()).contains("swagger");
+    }
+    private HttpResponse<String> probe(String host, int port) throws IOException, InterruptedException {
+        return postBody("{\"host\":\"" + host + "\",\"port\":" + port + "}");
+    }
+
+    private HttpResponse<String> postBody(String json) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(uri("/api/v1/probe"))
+                .header("Content-Type", "application/json")
+                .timeout(Duration.ofSeconds(10))
+                .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build();
+        return send(request);
+    }
+
+    private HttpResponse<String> send(HttpRequest request) throws IOException, InterruptedException {
         return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> get(String path) throws IOException, InterruptedException {
+        return send(HttpRequest.newBuilder()
+                .uri(uri(path))
+                .timeout(Duration.ofSeconds(5))
+                .GET()
+                .build());
+    }
+    private URI uri(String path) {
+        int port = Integer.parseInt(environment.getProperty("local.server.port"));
+        return URI.create("http://127.0.0.1:" + port + path);
     }
 
     private static int findFreePort() throws IOException {

@@ -94,6 +94,20 @@ class RateLimitFilterTest {
         }
     }
 
+    @Test
+    void doesNotLimitDocumentationPaths() throws Exception {
+        // 配额压到 1：如果文档路径算配额，第三次就会 429
+        MockMvc mockMvc = mockMvc(properties(true, 1, 1, 1, 1));
+
+        for (int i = 0; i < 3; i++) {
+            // 这些路径没有对应 Controller，预期 404；关键是"没有被限流成 429"
+            mockMvc.perform(get("/swagger-ui/index.html")).andExpect(status().isNotFound());
+        }
+
+        // 业务路径仍然受限：第 1 次放行，第 2 次拒绝
+        mockMvc.perform(from(CLIENT_IP)).andExpect(status().isOk());
+        mockMvc.perform(from(CLIENT_IP)).andExpect(status().isTooManyRequests());
+    }
     private static RateLimitProperties properties(
             boolean enabled, int qpsPerIp, int burstPerIp, int globalQps, int globalBurst) {
         return new RateLimitProperties(enabled, qpsPerIp, burstPerIp, globalQps, globalBurst, false, 10_000,

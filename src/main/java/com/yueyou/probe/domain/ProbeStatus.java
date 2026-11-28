@@ -24,5 +24,12 @@ public enum ProbeStatus {
     DNS_FAILURE,
 
     /** 目标本身不可用：解析结果为空，或解析被安全策略拒绝。 */
-    INVALID_TARGET
+    INVALID_TARGET,
+
+    /**
+     * 本次没有执行探测：批量请求的预算耗尽、服务在途数已满，或目标处于冷却期。
+     *
+     * <p>只可能出现在批量结果里——单次探测要么执行，要么整个请求被 429/503 拒绝。
+     */
+    SKIPPED
 }

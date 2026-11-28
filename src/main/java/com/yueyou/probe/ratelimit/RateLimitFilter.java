@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
@@ -41,6 +42,18 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private final GlobalRateLimiter globalLimiter;
     private final RateLimitProperties properties;
 
+    /**
+     * 不计入配额的路径前缀。
+     *
+     * <p>接口文档与健康检查属于运维/调试流量：Swagger UI 一个页面会并发拉十几个静态资源，
+     * 如果算进配额，打开文档就会把自己的额度打光（实测过一次）。它们也不是"探测请求"，
+     * 自然不该受探测限流约束。
+     */
+    private static final List<String> EXCLUDED_PREFIXES = List.of(
+            "/swagger-ui",
+            "/v3/api-docs",
+            "/actuator");
+
     public RateLimitFilter(IpRateLimiter ipLimiter, GlobalRateLimiter globalLimiter, RateLimitProperties properties) {
         this.ipLimiter = ipLimiter;
         this.globalLimiter = globalLimiter;
@@ -50,7 +63,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        if (!properties.enabled()) {
+        if (!properties.enabled() || isExcluded(request)) {
             chain.doFilter(request, response);
             return;
         }
@@ -85,6 +98,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
      * 默认只信任连接来源地址；{@code X-Forwarded-For} 可被伪造，
      * 只有在明确部署于可信代理之后、并显式打开开关时才使用。
      */
+    private boolean isExcluded(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        return EXCLUDED_PREFIXES.stream().anyMatch(path::startsWith);
+    }
+
     private String resolveClientIp(HttpServletRequest request) {
         if (properties.trustForwardedFor()) {
             String header = request.getHeader("X-Forwarded-For");
