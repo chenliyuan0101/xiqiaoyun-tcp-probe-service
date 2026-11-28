@@ -102,7 +102,9 @@ class RateLimitFilterTest {
 
         for (int i = 0; i < 3; i++) {
             // 这些路径没有对应 Controller，预期 404；关键是"没有被限流成 429"
-            mockMvc.perform(get("/swagger-ui/index.html")).andExpect(status().isNotFound());
+            mockMvc.perform(get("/doc.html")).andExpect(status().isNotFound());
+            mockMvc.perform(get("/webjars/js/app.js")).andExpect(status().isNotFound());
+            mockMvc.perform(get("/v3/api-docs")).andExpect(status().isNotFound());
         }
 
         // 业务路径仍然受限：第 1 次放行，第 2 次拒绝
@@ -112,7 +114,7 @@ class RateLimitFilterTest {
     private static RateLimitProperties properties(
             boolean enabled, int qpsPerIp, int burstPerIp, int globalQps, int globalBurst) {
         return new RateLimitProperties(enabled, qpsPerIp, burstPerIp, globalQps, globalBurst, false, 10_000,
-                Duration.ofMinutes(10));
+                Duration.ofMinutes(10), 1000);
     }
 
     private static MockMvc mockMvc(RateLimitProperties properties) {

@@ -16,7 +16,7 @@
 
 ```
 tcp-probe-service/
-├── pom.xml                      Spring Boot 4.2.0 / Java 21 / 7 个直接依赖（Lombok 仅编译期）
+├── pom.xml                      Spring Boot 4.2.0 / Java 21 / 8 个直接依赖（Lombok 仅编译期）
 ├── mvnw / mvnw.cmd              Maven Wrapper（本机已装 3.9.11，可不用）
 ├── docs/                        文档（见第 10 节）
 ├── src/main/resources/
@@ -27,7 +27,7 @@ tcp-probe-service/
 │   │   ├── ProbeProperties.java             probe.*（超时 + limits 嵌套）
 │   │   ├── RateLimitProperties.java         probe.ratelimit.*
 │   │   ├── ClockConfig.java                 提供 Clock bean（限流器注入，测试可换假时钟）
-│   │   └── OpenApiConfig.java               OpenAPI 元信息（/v3/api-docs、/swagger-ui）
+│   │   └── OpenApiConfig.java               OpenAPI 元信息（/v3/api-docs、/doc.html）
 │   ├── controller/                          HTTP 边界：取参、调服务、转 DTO
 │   │   ├── ProbeController.java             POST /api/v1/probe（单次）、POST /api/v1/probes（批量）
 │   │   └── ApiExceptionHandler.java         @RestControllerAdvice：400 / 503
@@ -158,16 +158,16 @@ RateLimitFilter → ProbeController.probeBatch(...)
 
 | 类 | 行数 | 一句话 |
 | --- | --- | --- |
-| `RateLimitFilter` | 118 | 先 IP 后全局的两层限流，429 + `X-RateLimit-Scope` |
+| `RateLimitFilter` | 119 | 先 IP 后全局的两层限流，429 + `X-RateLimit-Scope` |
 | `IpRateLimiter` | 68 | `ConcurrentHashMap<IP, TokenBucket>` + 容量上限 + 空闲回收 |
 | `GlobalRateLimiter` | 29 | 单桶，挡"多 IP 分布式刷" |
 | `TokenBucket` | 52 | 补充/扣减/取整，`Retry-After` 唯一来源 |
-| `ProbeController` | 88 | 两个 POST 入口（单次 + 批量），只做取参、转领域对象、转 DTO |
-| `ApiExceptionHandler` | 49 | 400（非法输入）+ 503（服务繁忙） |
-| `ProbeService` / `ProbeServiceImpl` | 32 / 64 | 接口 + 实现：`Semaphore(64, fair)` 闸门，`finally` 归还许可 |
+| `ProbeController` | 87 | 两个 POST 入口（单次 + 批量），只做取参、转领域对象、转 DTO |
+| `ApiExceptionHandler` | 55 | 400（非法输入）+ 503（服务繁忙） |
+| `ProbeService` / `ProbeServiceImpl` | 37 / 97 | 接口 + 实现：`Semaphore(64, fair)` 闸门 + 有上界的排队，`finally` 归还许可 |
 | `ProbeBatchService` / `ProbeBatchServiceImpl` | 31 / 122 | 接口 + 实现：虚拟线程 + 批内并发 + 总预算 + 结果保序 |
 | `ProbeTimeouts` | 41 | `@Component`；超时规则（缺省/截断/拒绝），单次与批量共用 |
-| `TcpProbeImpl` | 126 | 探测引擎：DNS 分离、多 IP 回退、`nanoTime` 计时；内含 `SocketFactory` 接缝 |
+| `TcpProbeImpl` | 133 | 探测引擎：DNS 分离、多 IP 回退、`nanoTime` 计时；内含 `SocketFactory` 接缝 |
 | `ProbeTarget` | 48 | 归一化 + 校验（host/port 的唯一规则来源） |
 | `ProbeResult` | 32 | 结果 + 工厂方法（禁止 `failed(CONNECTED)`） |
 
@@ -220,9 +220,48 @@ TcpProbeServiceApplication
 测试侧用 `support/TestProperties` 造配置对象，避免每处都写一长串参数：
 
 ```java
-new ProbeService(probe, TestProperties.limits(64));
-new ProbeBatchService(probeService, TestProperties.limits(64, 20, 8, Duration.ofSeconds(5)));
+new ProbeServiceImpl(probe, TestProperties.probe(64));
+new ProbeBatchServiceImpl(probeService, TestProperties.probe(64, 20, 8, Duration.ofSeconds(5)));
 ```
+
+### 6.1.1 为什么 `ProbeServiceImpl` 的构造器不用写 `@Autowired`，`TcpProbeImpl` 却要
+
+这是 Spring 的**"单一构造器"规则**（Spring 4.3 起）：
+
+> 一个 bean 类如果**只有一个构造器**（且带参数），容器就直接用它做构造器注入，不需要任何注解。
+
+`ProbeServiceImpl` 只有一个构造器，所以哪怕什么都没标也会被注入：
+
+```java
+public ProbeServiceImpl(TcpProbe probe, ProbeProperties properties) { ... }   // 自动注入
+```
+
+`TcpProbeImpl` 有两个构造器，容器无法判断用哪个，于是退回到"找无参构造器"，找不到就报错：
+
+```
+Failed to instantiate [TcpProbeImpl]: No default constructor found
+```
+
+所以必须显式指认一个：
+
+```java
+@Autowired                                   // 两个构造器时必须标
+public TcpProbeImpl(ProbeProperties properties) { this(properties, Socket::new); }
+
+TcpProbeImpl(ProbeProperties properties, SocketFactory socketFactory) { ... }  // 测试用
+```
+
+字节码核对（`javap -p`）：
+
+| 类 | 构造器数量 | 结果 |
+| --- | --- | --- |
+| `ProbeServiceImpl` | 1 | 自动注入 |
+| `ProbeBatchServiceImpl`（Lombok 生成） | 1 | 自动注入 |
+| `ProbeController`（Lombok 生成） | 1 | 自动注入 |
+| `TcpProbeImpl` | 2 | 必须 `@Autowired` |
+
+这也解释了为什么 `@RequiredArgsConstructor` 能代替 `@Autowired`：它在**编译期只生成一个**构造器，
+运行时容器看到的仍然是"单构造器"，规则自动生效——注解不是注入的条件，"唯一"才是。
 
 ---
 
@@ -249,18 +288,27 @@ probe:
   max-timeout-ms: 10000        # timeoutMs 上限（截断）
   limits:
     max-inflight: 64           # 全局在途探测数 → 503
+    max-wait-millis: 200       # 并发满时排队上限（0=不排队）
     max-targets-per-request: 20
     default-concurrency: 8
     request-deadline: 10s      # 批量总预算 → SKIPPED
+  engine:                      # 引擎安全边界（业务层已先截断）
+    min-timeout-ms: 1          # 0/负数 → 按 1ms，避免"永不超时"
+    max-timeout-ms: 60000      # 极端入参的上限
   ratelimit:
     enabled: true
     qps-per-ip: 10 / burst-per-ip: 20
     global-qps: 200 / global-burst: 400
     trust-forwarded-for: false
     max-tracked-ips: 10000 / idle-ttl: 10m
+    clean-interval-requests: 1000   # 每 N 次请求顺带清理空闲桶
 ```
 
-字段含义与调优公式见 [data-model.md](data-model.md) 第 8 节与 [rate-limit.md](rate-limit.md) 第 5 节。
+**代码里不留可调数值**：超时边界、清理间隔、并发度、预算这类"可以也应该被调"的数字全部来自配置；
+只有协议常量（端口 1–65535、主机名长度 253）留在 `ProbeTarget` 里——那是 DNS/TCP 规范，不是运维参数。
+
+字段含义与调优公式见 [data-model.md](data-model.md) 第 8 节与 [rate-limit.md](rate-limit.md) 第 5 节；
+**时间类参数（超时 / 排队 / 批量预算 / 退避）的完整说明与最坏耗时推导见 [timeout.md](timeout.md)**。
 
 ---
 
@@ -270,8 +318,8 @@ probe:
 | --- | --- | --- | --- |
 | `real` | `TcpProbeImplRealTest` | 7 | 本机 socket |
 | `real`+`online` | `TcpProbeImplOnlineTest` | 1 | 公网 DNS（不可用则 SKIP） |
-| `stub` | `TcpProbeImplStubTest`、`ProbeServiceTest`、`ProbeBatchServiceTest`、`ProbeControllerContractTest`、`ProbeControllerBatchContractTest`、`IpRateLimiterTest`、`GlobalRateLimiterTest`、`RateLimitFilterTest`、`RateLimitPropertiesTest` | 50 | 无网络 |
-| `e2e` | `ProbeHttpEndToEndTest` | 10 | 真 Tomcat（随机端口） |
+| `stub` | `TcpProbeImplStubTest`、`ProbeServiceTest`、`ProbeBatchServiceTest`、`ProbeControllerContractTest`、`ProbeControllerBatchContractTest`、`IpRateLimiterTest`、`GlobalRateLimiterTest`、`RateLimitFilterTest`、`RateLimitPropertiesTest`、`ProbePropertiesTest` | 57 | 无网络 |
+| `e2e` | `ProbeHttpEndToEndTest` | 11 | 真 Tomcat（随机端口） |
 
 两条支撑：
 
@@ -279,7 +327,7 @@ probe:
 - `support/ConsoleTestReporter`：JUnit Platform 的 `TestExecutionListener`，用 `META-INF/services` 自动注册，逐条打印 `[TEST] PASS/FAIL` 与分类汇总。
 
 ```powershell
-mvn test                      # 68 个
+mvn test                      # 76 个
 mvn test -Dgroups=stub        # 只跑虚拟测试
 mvn test -Dgroups=e2e         # 只跑真实 HTTP
 mvn test -DexcludedGroups=online
@@ -310,6 +358,7 @@ mvn test -DexcludedGroups=online
 | `implementation.md` | 做成了什么、为什么这么设计（含取舍表） | 想知道"为什么不用 GET/线程池/连接池" |
 | `data-model.md` | 字段、状态码、兼容性规则 | 对接接口 / 改 DTO |
 | `rate-limit.md` | 限流算法、参数推导、两层如何配平 | 调限流 / 被问限流怎么做 |
+| `timeout.md` | **所有时间参数**：超时、排队、批量预算、退避、时钟选择、最坏耗时 | 调超时 / 被问"最坏等多久" |
 | `plan.md` | 三天排期、风险、待办 | 了解项目边界与后续计划 |
 | `犀思云-试题.pdf` | 原始题目 | 对需求来源 |
 

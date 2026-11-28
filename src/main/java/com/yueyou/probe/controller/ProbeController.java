@@ -11,8 +11,8 @@ import com.yueyou.probe.service.ProbeService;
 import com.yueyou.probe.service.ProbeTimeouts;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import lombok.RequiredArgsConstructor;
 import java.util.List;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -45,21 +45,17 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "探测", description = "单次与批量 TCP 连通性探测")
 @RequiredArgsConstructor
 public class ProbeController {
-
     private final ProbeService probeService;
     private final ProbeBatchService batchService;
     private final ProbeTimeouts timeouts;
-
     /** 单次探测：结果即该目标的状态。 */
     @Operation(summary = "单次探测",
             description = "对一个 host:port 做 TCP 连接探测。探测不通是正常业务结果（200 + status），不是 HTTP 错误。")
     @PostMapping("/probe")
     public ProbeResponse probe(@RequestBody ProbeRequest request) {
         ProbeTarget target = request.toTarget();
-        ProbeResult result = probeService.probe(target, timeouts.resolve(request.timeoutMs()));
-        return ProbeResponse.from(result);
+        return ProbeResponse.from(probeService.probe(target, timeouts.resolve(request.timeoutMs())));
     }
-
     /**
      * 批量探测：一次请求内并发探测全部目标，结果顺序与请求一致。
      *
@@ -71,14 +67,11 @@ public class ProbeController {
     public BatchProbeResponse probeBatch(@RequestBody BatchProbeRequest request) {
         List<ProbeTarget> targets = toTargets(request);
         long startedAt = System.nanoTime();
-
         List<ProbeResult> results = batchService.probeAll(
                 targets, timeouts.resolve(request.timeoutMs()), request.concurrency());
-
         long durationMs = (System.nanoTime() - startedAt) / 1_000_000L;
         return BatchProbeResponse.of(results, durationMs);
     }
-
     /** 逐个构造领域对象：非法目标在这里就失败（400），不会进入并发调度。 */
     private List<ProbeTarget> toTargets(BatchProbeRequest request) {
         if (request == null || request.targets() == null || request.targets().isEmpty()) {

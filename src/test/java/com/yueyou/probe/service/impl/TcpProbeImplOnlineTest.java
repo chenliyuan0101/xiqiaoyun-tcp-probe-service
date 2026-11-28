@@ -7,6 +7,7 @@ import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeStatus;
 import com.yueyou.probe.domain.ProbeTarget;
 import com.yueyou.probe.service.TcpProbe;
+import com.yueyou.probe.support.TestProperties;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Duration;
@@ -30,7 +31,7 @@ class TcpProbeImplOnlineTest {
     private static final int HTTPS_PORT = 443;
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
 
-    private final TcpProbe probe = new TcpProbeImpl();
+    private final TcpProbe probe = new TcpProbeImpl(TestProperties.probe());
 
     @Test
     void resolvesRealDomainAndConnects() {

@@ -31,7 +31,8 @@ public record RateLimitProperties(
         @DefaultValue("400") int globalBurst,
         @DefaultValue("false") boolean trustForwardedFor,
         @DefaultValue("10000") int maxTrackedIps,
-        @DefaultValue("10m") Duration idleTtl) {
+        @DefaultValue("10m") Duration idleTtl,
+        @DefaultValue("1000") int cleanIntervalRequests) {
 
     /**
      * 校验放在紧凑构造器里：限流参数写错时**启动即失败**，而不是跑起来后发现限流失效。
@@ -56,6 +57,10 @@ public record RateLimitProperties(
         }
         if (idleTtl.isNegative() || idleTtl.isZero()) {
             throw new IllegalArgumentException("idle-ttl must be positive but was " + idleTtl);
+        }
+        if (cleanIntervalRequests <= 0) {
+            throw new IllegalArgumentException("clean-interval-requests must be positive but was "
+                    + cleanIntervalRequests);
         }
     }
 }

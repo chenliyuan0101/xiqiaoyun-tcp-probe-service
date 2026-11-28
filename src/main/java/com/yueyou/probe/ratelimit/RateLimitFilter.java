@@ -46,13 +46,15 @@ public class RateLimitFilter extends OncePerRequestFilter {
     /**
      * 不计入配额的路径前缀。
      *
-     * <p>接口文档与健康检查属于运维/调试流量：Swagger UI 一个页面会并发拉十几个静态资源，
+     * <p>接口文档与健康检查属于运维/调试流量：Knife4j 的 `/doc.html` 一个页面会并发拉十几个静态资源，
      * 如果算进配额，打开文档就会把自己的额度打光（实测过一次）。它们也不是"探测请求"，
      * 自然不该受探测限流约束。
      */
     private static final List<String> EXCLUDED_PREFIXES = List.of(
-            "/swagger-ui",
+            "/doc.html",
+            "/webjars",
             "/v3/api-docs",
+            "/swagger-ui",
             "/actuator");
 
 
@@ -65,7 +67,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
         }
 
         String clientIp = resolveClientIp(request);
-        System.out.println(clientIp);
 
         Decision ipDecision = ipLimiter.tryAcquire(clientIp);
         if (!ipDecision.allowed()) {

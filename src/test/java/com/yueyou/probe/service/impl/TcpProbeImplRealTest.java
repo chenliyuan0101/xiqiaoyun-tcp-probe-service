@@ -7,6 +7,7 @@ import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeStatus;
 import com.yueyou.probe.domain.ProbeTarget;
 import com.yueyou.probe.service.TcpProbe;
+import com.yueyou.probe.support.TestProperties;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -29,7 +30,7 @@ class TcpProbeImplRealTest {
 
     private static final Duration TIMEOUT = Duration.ofMillis(800);
 
-    private final TcpProbe probe = new TcpProbeImpl();
+    private final TcpProbe probe = new TcpProbeImpl(TestProperties.probe());
 
     @ParameterizedTest(name = "host={0}")
     @ValueSource(strings = {"127.0.0.1", "localhost"})

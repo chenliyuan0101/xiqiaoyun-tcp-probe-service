@@ -48,6 +48,7 @@ class ProbeHttpEndToEndTest {
                     .contains("\"status\":\"CONNECTED\"")
                     .contains("\"latencyMs\":")
                     .contains("\"resolvedIp\":\"127.0.0.1\"");
+
         }
     }
 
@@ -122,11 +123,23 @@ class ProbeHttpEndToEndTest {
     }
 
     @Test
-    void servesSwaggerUi() throws Exception {
-        HttpResponse<String> response = get("/swagger-ui/index.html");
+    void servesKnife4jUi() throws Exception {
+        HttpResponse<String> response = get("/doc.html");
 
         assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.body().toLowerCase()).contains("swagger");
+        // Knife4j 的页面是一个 Vue 应用，静态资源都挂在 /webjars 下
+        assertThat(response.body())
+                .contains("webjars/js/app.")
+                .contains("id=app");
+    }
+
+    @Test
+    void servesOpenApiGroupsConfigForTheUi() throws Exception {
+        // Knife4j 先拉 swagger-config 拿到 api-docs 地址，再去取文档；这个端点缺了界面就是空的
+        HttpResponse<String> response = get("/v3/api-docs/swagger-config");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).contains("/v3/api-docs");
     }
     private HttpResponse<String> probe(String host, int port) throws IOException, InterruptedException {
         return postBody("{\"host\":\"" + host + "\",\"port\":" + port + "}");

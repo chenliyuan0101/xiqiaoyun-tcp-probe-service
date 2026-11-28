@@ -36,11 +36,17 @@ public class ApiExceptionHandler {
         return badRequest("malformed JSON request body or invalid field type");
     }
 
-    /** 在途探测数已达上限：快速失败，让调用方可以立刻换实例或退避重试。 */
+    /**
+     * 排队超时（或等待被中断）仍拿不到执行许可：返回 503，让调用方换实例或退避重试。
+     *
+     * <p>排队等了多久只写服务端日志（{@code ProbeServiceImpl}），响应里不暴露——
+     * 调用方能做的动作都一样：换实例或按 {@code Retry-After} 退避。
+     */
     @ExceptionHandler(ServerBusyException.class)
     public ResponseEntity<ProblemDetail> onServerBusy(ServerBusyException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
         problem.setTitle("Service Unavailable");
+        problem.setProperty("maxInflight", e.maxInflight());
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .header("Retry-After", "1")
                 .body(problem);

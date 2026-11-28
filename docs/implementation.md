@@ -16,14 +16,14 @@
 | 结果语义化（7 种状态） | ✅ 完成 | 区分「端口没开」「网络不通」「未执行」 |
 | HTTP 接口 | ✅ 完成 | `POST /api/v1/probe`（单目标）、`POST /api/v1/probes`（批量），均为 JSON body |
 | 参数校验与错误响应 | ✅ 完成 | RFC 9457 `ProblemDetail` |
-| 测试（真实 + 虚拟 + 端到端） | ✅ 68 个用例 | 见第 7 节 |
+| 测试（真实 + 虚拟 + 端到端） | ✅ 76 个用例 | 见第 7 节 |
 | 批量探测 | ✅ 完成 | `POST /api/v1/probes`：虚拟线程并发、批内并发闸门、请求级预算、结果保序 |
 | 限流（L1：IP 与全局 QPS） | ✅ 完成 | 令牌桶 + `ConcurrentHashMap`；先 IP 后全局，429 + `Retry-After` + `X-RateLimit-Scope` |
-| 限流（L2：全局在途探测数） | ✅ 完成 | `Semaphore(64, fair)` + `ProbeService`，503 + `Retry-After` |
+| 限流（L2：全局在途探测数） | ✅ 完成 | `Semaphore(64, fair)` + 有上界的排队（`max-wait-millis`），503 + `Retry-After` |
 | 任务存储 / 异步查询 | ⬜ 未开始 | 计划：内存 + TTL |
 | 指标 / 健康检查 | ⬜ 未开始 | 未引入 actuator |
 
-代码量：主代码 1337 行（27 个文件），测试 1427 行（15 个文件）。
+代码量：主代码 1449 行（27 个文件），测试 1615 行（16 个文件）。
 
 限流（L1）的完整设计、参数推导与验证方式见 [rate-limit.md](rate-limit.md)。
 
@@ -38,9 +38,11 @@
 | Spring Boot | 4.2.0（parent BOM） | 注意 Boot 4 用 **Jackson 3**（`tools.jackson.*`） |
 | Web | spring-boot-starter-web | 内含 Spring MVC + 内嵌 Tomcat + `spring-boot-webmvc` |
 | JSON | `tools.jackson.core:jackson-databind`（Jackson 3） | 由 starter 传递引入，不要手引 Jackson 2 |
-| 测试 | spring-boot-starter-test + `junit-platform-launcher` | 后者仅供自定义测试报告器编译 |
+| 测试 | spring-boot-starter-test + junit-platform-launcher | 后者仅供自定义测试报告器编译 |
+| 接口文档 | springdoc-openapi-starter-webmvc-ui 3.2.1 | 生成 /v3/api-docs（Boot 4 需 springdoc 3.x） |
+| 文档界面 | knife4j-openapi3-ui 4.5.0 | 只加静态页面 /doc.html，无传递依赖 |
 
-依赖刻意保持精简：Guava、Netty、OkHttp、Resilience4j、任何 TCP/Ping 探测库、数据库驱动、Redis 客户端都没有。Lombok 只以 `provided` 引入，用于 `@Slf4j` 与 `@RequiredArgsConstructor`（值对象仍是 `record`，不用 Lombok 生成 getter/setter）。
+依赖刻意保持精简：Guava、Netty、OkHttp、Resilience4j、任何 TCP/Ping 探测库、数据库驱动、Redis 客户端都没有。Lombok 只以 `provided` 引入，用于 `@Slf4j` 与 `@RequiredArgsConstructor`（值对象仍是 `record`，不用 Lombok 生成 getter/setter）；Knife4j 只引 `knife4j-openapi3-ui`（纯静态资源，零传递依赖），**没有**引它的 starter（会把 springdoc 2.x 拖进来，与 Boot 4 冲突）。
 
 ---
 
@@ -50,7 +52,7 @@
 src/main/java/com/yueyou/probe
 ├── TcpProbeServiceApplication.java   启动类（@SpringBootApplication + @ConfigurationPropertiesScan）
 ├── config/
-│   ├── ProbeProperties.java          probe.*（超时 + limits 嵌套，含校验）
+│   ├── ProbeProperties.java          probe.*（超时 + limits + engine 嵌套，含校验）
 │   ├── RateLimitProperties.java      probe.ratelimit.*（含校验）
 │   ├── ClockConfig.java              Clock bean（限流器注入，测试可换假时钟）
 │   └── OpenApiConfig.java            OpenAPI 元信息（标题/版本/说明）
@@ -73,7 +75,7 @@ src/main/java/com/yueyou/probe
 │   ├── ProbeTimeouts.java            超时规则（缺省 / 截断 / 拒绝）
 │   ├── ServerBusyException.java      闸门拒绝
 │   └── impl/                         所有实现（@Service）
-│       ├── ProbeServiceImpl.java     并发闸门（Semaphore）+ 503
+│       ├── ProbeServiceImpl.java     并发闸门（Semaphore）+ 有上界的排队 + 503
 │       ├── ProbeBatchServiceImpl.java 批量调度：虚拟线程 + 批内并发 + 预算
 │       └── TcpProbeImpl.java         JDK Socket 探测实现（内含 SocketFactory 接缝）
 └── ratelimit/
@@ -88,12 +90,12 @@ src/main/java/com/yueyou/probe
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `config/ProbeProperties.java` | 74 | `probe.*` 配置（超时 + limits 嵌套），校验在紧凑构造器 |
-| `config/RateLimitProperties.java` | 58 | `probe.ratelimit.*` 配置，校验在紧凑构造器 |
+| `config/ProbeProperties.java` | 104 | `probe.*` 配置（超时 + limits + engine 嵌套），校验在紧凑构造器 |
+| `config/RateLimitProperties.java` | 63 | `probe.ratelimit.*` 配置，校验在紧凑构造器 |
 | `config/ClockConfig.java` | 17 | 提供 `Clock` bean（限流器注入，测试可换假时钟） |
-| `config/OpenApiConfig.java` | 31 | OpenAPI 文档元信息（Swagger UI 顶部展示） |
-| `controller/ProbeController.java` | 88 | 两个 POST 入口：请求模型 → 领域对象 → 服务调用 → DTO |
-| `controller/ApiExceptionHandler.java` | 49 | 参数/领域异常 → 400；服务繁忙 → 503 `ProblemDetail` |
+| `config/OpenApiConfig.java` | 34 | OpenAPI 文档元信息（Knife4j 界面顶部展示） |
+| `controller/ProbeController.java` | 87 | 两个 POST 入口：请求模型 → 领域对象 → 服务调用 → DTO |
+| `controller/ApiExceptionHandler.java` | 55 | 参数/领域异常 → 400；排队超时 → 503 `ProblemDetail` |
 | `dto/ProbeRequest.java` | 38 | 单次请求模型（host/port/timeoutMs），`toTarget()` 完成校验 |
 | `dto/ProbeResponse.java` | 44 | 扁平化响应（6 字段，无冗余），`from(ProbeResult)` 映射 |
 | `dto/BatchProbeRequest.java` | 39 | 批量请求体（targets / timeoutMs / concurrency） |
@@ -101,14 +103,14 @@ src/main/java/com/yueyou/probe
 | `domain/ProbeTarget.java` | 48 | 归一化 + 校验（host/port 的**唯一**规则来源） |
 | `domain/ProbeStatus.java` | 27 | 7 种结果状态（含批量专用的 `SKIPPED`） |
 | `domain/ProbeResult.java` | 32 | 结果 + 工厂方法（防止语义误用） |
-| `service/ProbeService.java` | 32 | 单目标编排**接口**（probe / availablePermits / maxInflight） |
+| `service/ProbeService.java` | 37 | 单目标编排**接口**（probe / availablePermits / maxInflight） |
 | `service/ProbeBatchService.java` | 31 | 批量编排**接口**（probeAll） |
 | `service/TcpProbe.java` | 24 | 探测能力**接口**（失败不抛异常） |
-| `service/ProbeTimeouts.java` | 41 | 超时规则：缺省 2000、上限 10000、`<=0` 拒绝 |
-| `service/ServerBusyException.java` | 12 | 闸门拒绝（→ 503） |
-| `service/impl/ProbeServiceImpl.java` | 64 | 全局在途闸门（`Semaphore`）+ 503 |
+| service/ProbeTimeouts.java | 41 | 超时规则：缺省 2000、上限 10000、<=0 拒绝 |
+| `service/ServerBusyException.java` | 37 | 排队超时/被中断的拒绝（→ 503，带 `waitedMillis`） |
+| `service/impl/ProbeServiceImpl.java` | 97 | 全局在途闸门（`Semaphore`）+ 有上界的排队 + 503；排队时长只记日志 |
 | `service/impl/ProbeBatchServiceImpl.java` | 122 | 批量调度：虚拟线程、批内并发、请求级预算 |
-| `service/impl/TcpProbeImpl.java` | 126 | 探测引擎：DNS 分离、多 IP 回退、资源释放；内含 `SocketFactory` 接缝 |
+| `service/impl/TcpProbeImpl.java` | 133 | 探测引擎：DNS 分离、多 IP 回退、资源释放；内含 `SocketFactory` 接缝 |
 | `ratelimit/*`（5 个文件，283 行） | 283 | IP + 全局令牌桶限流（见 [rate-limit.md](rate-limit.md)） |
 
 ---
@@ -201,9 +203,11 @@ probe(target, timeout)
 
 ```
 Duration → millis
-  < 1ms     → 1ms      （避免 0/负数被 JDK 解释成"永不超时"）
-  > 60000ms → 60000ms  （避免调用方占住线程 indefinitely）
+  <  probe.engine.min-timeout-ms（默认 1）     → 取下限   （避免 0/负数被 JDK 解释成"永不超时"）
+  >  probe.engine.max-timeout-ms（默认 60000） → 截到上限 （避免调用方占住 socket）
 ```
+
+两个边界都在 `probe.engine.*` 里，不写死在代码中：换机器、换网络环境时可以直接调 yaml，不用改代码重编译。
 
 截断而不是报错：超时是「性能旋钮」不是「错误输入」，调用方传 10 秒而服务端只允许 2 秒，截断到 2 秒并正常返回结果，比抛 400 更有用。真正的非法值（`0`、负数）在 Controller 层就拒绝。
 
@@ -399,14 +403,22 @@ Content-Type: application/json
 
 ---
 
-### 6.6 接口文档（SpringDoc + Swagger UI）
+### 6.6 接口文档（springdoc + Knife4j）
 
 | 地址 | 内容 |
 | --- | --- |
+| `/doc.html` | **Knife4j 接口界面**（中文、可调试、支持离线导出） |
 | `/v3/api-docs` | OpenAPI 3.1 JSON（可被 Postman / Apifox 直接导入） |
-| `/swagger-ui/index.html` | 交互式文档；`/swagger-ui.html` 会 302 过去 |
+| `/v3/api-docs/swagger-config` | 文档分组配置；Knife4j 启动时先拉它，拿不到就显示空列表 |
 
-依赖：`org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1`（Boot 4 需 springdoc 3.x，2.x 只支持 Boot 3）。
+依赖：
+
+- `org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1` —— 生成 OpenAPI 文档（Boot 4 必须 springdoc 3.x，2.x 只支持 Boot 3）；
+- `com.github.xiaoymin:knife4j-openapi3-ui:4.5.0` —— 只含一个静态页面（`META-INF/resources/doc.html` + `webjars/`），**无任何传递依赖**。
+
+为什么不是 `knife4j-openapi3-jakarta-spring-boot-starter`：那个 starter 会把 springdoc 2.x 一起拉进来，
+与 Boot 4 的 Spring Framework 7 不兼容。Knife4j 的界面本质是一个 Vue 单页应用，
+数据全从 springdoc 的 JSON 端点取，所以「只加 UI、不动文档引擎」是既能用又不炸依赖的做法。
 
 文档内容来源分两处：
 
@@ -416,9 +428,13 @@ Content-Type: application/json
 刻意没做的事：
 
 1. **不加 `springdoc-openapi-maven-plugin`** —— 文档是运行期产物，构建期生成会与代码不同步；
-2. **不把文档路径计入限流** —— `RateLimitFilter` 里排除 `/swagger-ui`、`/v3/api-docs`、`/actuator`。
-   Swagger UI 一个页面要并发拉十几个静态资源，算进配额的话打开一次文档就把自己的额度打光了
+2. **不把文档路径计入限流** —— `RateLimitFilter` 排除 `/doc.html`、`/webjars`、`/v3/api-docs`、`/swagger-ui`、`/actuator`。
+   Knife4j 一个页面要并发拉十几个静态资源，算进配额的话打开一次文档就把自己的额度打光了
    （有 `RateLimitFilterTest.doesNotLimitDocumentationPaths` 守着这个行为）。
+
+---
+
+
 ## 7. 测试
 
 ### 7.1 三条线
@@ -427,7 +443,7 @@ Content-Type: application/json
 | --- | --- | --- | --- |
 | 真实连接 | `@Tag("real")` | 8 | 确实连得上、确实被拒绝、域名确实解析 |
 | Stub 虚拟 | `@Tag("stub")` | 50 | 每种失败都被归到正确状态、资源不泄漏、限流/闸门/批量调度行为 |
-| 真实 HTTP 端到端 | `@Tag("e2e")` | 10 | 起真 Tomcat + 真 `HttpClient`，报文/状态码与线上一致 |
+| 真实 HTTP 端到端 | `@Tag("e2e")` | 11 | 起真 Tomcat + 真 `HttpClient`，报文/状态码与线上一致（含 Knife4j 界面） |
 
 三类用例不互相替代：
 
@@ -465,14 +481,15 @@ Content-Type: application/json
 | 测试类 | 数量 | 覆盖 |
 | --- | --- | --- |
 | `TcpProbeImplStubTest` | 7 | 异常 → 状态映射：`refused`/`timed out`/`SocketTimeout`/`NoRouteToHost`/其它 `IOException`/socket 创建失败/失败路径也 `close()` |
-| `ProbeControllerContractTest` | 5 | 7 字段 JSON 契约、默认超时、上限截断、`timeoutMs=0` → 400、服务繁忙 → 503 + `Retry-After` |
+| `ProbeControllerContractTest` | 5 | 7 字段 JSON 契约、默认超时、上限截断、`timeoutMs=0` → 400、排队超时 → 503 + `Retry-After` |
 | `ProbeControllerBatchContractTest` | 7 | 批量保序与汇总、空 targets、端口越界、非法 host 字符、`timeoutMs=0`、默认超时生效、JSON 语法错误 → 400 problem+json |
-| `ProbeServiceTest` | 5 | 闸门占满立即拒（<200ms）、许可数 2 时第三个被拒、异常/成功路径均归还许可、非法 `max-inflight` |
+| `ProbeServiceTest` | 9 | 排队等满再拒、许可在预算内释放则成功、`max-wait=0` 立即拒、中断还原标志、异常/成功均归还许可、非法配置 |
 | `ProbeBatchServiceTest` | 5 | 结果保序（慢目标在前也不乱序）、批内并发 ≤ concurrency、预算耗尽 → `SKIPPED`、服务繁忙 → `SKIPPED`、空/超量批量 → 400 |
 | `IpRateLimiterTest` | 8 | 突发耗尽、时间恢复、`Retry-After` 取整、IP 隔离、空闲回收、容量上限、10 线程并发不超发、配置校验 |
 | `GlobalRateLimiterTest` | 4 | 全局桶突发耗尽、时间恢复、`Retry-After` 取整、配置校验 |
 | `RateLimitFilterTest` | 5 | 放行 + 头、`scope=ip`、`scope=global`（跨 IP 生效）、IP 隔离、`enabled=false` |
 | `RateLimitPropertiesTest` | 2 | `@DefaultValue` 生效、8 项属性可覆盖 |
+| `ProbePropertiesTest` | 3 | `probe.*` 默认值被钉死（与 docs/timeout.md 对齐）、可覆盖、非法超时启动即失败 |
 
 **真实 HTTP 端到端（6）** —— `ProbeHttpEndToEndTest`，`@SpringBootTest(RANDOM_PORT)` + JDK `HttpClient`
 
@@ -555,6 +572,8 @@ curl.exe "http://localhost:8080/api/v1/probe?host=www.baidu.com&port=70000"
 | DTO 与 domain 分离 | 直接序列化 `ProbeResult` | 领域对象一旦加内部字段就会泄漏到 API；当前扁平结构也比嵌套 `target.host` 好用 |
 | 超时上限「截断」 | 超限返回 400 | 超时是性能参数，调用方传大值属正常诉求，截断比报错友好 |
 | 包内构造器注入 `TcpProbeImpl.SocketFactory` | 反射 mock / 静态工厂 | 不引入 mock 框架到生产代码；接缝最小（一个嵌套接口），生产路径完全不变 |
+| 单构造器不标 `@Autowired` | 每个构造器都标 | Spring 4.3 起"唯一构造器"自动注入；只有 `TcpProbeImpl` 因有测试构造器才显式标 `@Autowired` |
+| 并发满时先排队 200ms 再 503 | 立刻 503 | 瞬时抖动不该浪费可用容量；上界可配（`0` 回到立即失败），且排队与连接超时解耦 |
 | `nanoTime` 计时 | `currentTimeMillis` | 避免系统校时导致耗时异常 |
 | Lombok 只用于构造器与日志 | 手写构造器 + `LoggerFactory` | 项目里值对象都是 `record`，Lombok 能省的样板本来就少；只在"纯赋值构造器"和 logger 声明上用它，避免 `@Data` 把不可变对象变回可变 |
 

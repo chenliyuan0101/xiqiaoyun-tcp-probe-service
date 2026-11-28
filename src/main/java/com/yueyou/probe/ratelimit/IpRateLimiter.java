@@ -24,9 +24,6 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public final class IpRateLimiter {
 
-    /** 每处理多少次请求触发一次空闲桶清理，避免为清理单独开线程。 */
-    private static final int CLEAN_INTERVAL_REQUESTS = 1000;
-
     private final RateLimitProperties properties;
     private final Clock clock;
 
@@ -67,7 +64,7 @@ public final class IpRateLimiter {
     }
 
     private void maybeEvictIdle(long now) {
-        if (requestsSinceCleanup.incrementAndGet() % CLEAN_INTERVAL_REQUESTS != 0) {
+        if (requestsSinceCleanup.incrementAndGet() % properties.cleanIntervalRequests() != 0) {
             return;
         }
         evictIdle(now);

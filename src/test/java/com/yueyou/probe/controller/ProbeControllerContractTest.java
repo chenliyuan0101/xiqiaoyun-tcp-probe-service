@@ -117,7 +117,7 @@ class ProbeControllerContractTest {
             return ProbeResult.connected(target, 1L, "127.0.0.1");
         };
 
-        ProbeService busyService = new ProbeServiceImpl(blocking, TestProperties.probe(1));
+        ProbeService busyService = new ProbeServiceImpl(blocking, TestProperties.probeNoWait(1));
         ProbeBatchService busyBatchService = new ProbeBatchServiceImpl(busyService, TestProperties.probe(64, 20, 8, Duration.ofSeconds(5)));
         MockMvc busyMockMvc = MockMvcBuilders
                 .standaloneSetup(new ProbeController(busyService, busyBatchService, new ProbeTimeouts(TestProperties.probe())))

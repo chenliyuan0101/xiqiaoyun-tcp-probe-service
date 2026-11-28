@@ -15,7 +15,8 @@ import java.time.Duration;
  *
  * <p>实现必须满足：
  * <ul>
- *   <li>拿不到执行许可时**立即**失败（抛 {@link ServerBusyException}），不排队；</li>
+ *   <li>拿不到执行许可时，先按 {@code probe.limits.max-wait-millis} 排队等待，等满仍拿不到才抛
+ *       {@link ServerBusyException}；等待时长有上界，不无限排队；</li>
  *   <li>无论探测成功、失败还是抛异常，许可都要归还；</li>
  *   <li>不把 HTTP 概念带进来（状态码由 controller 翻译）。</li>
  * </ul>
@@ -25,7 +26,11 @@ public interface ProbeService {
     /**
      * 在并发闸门内执行一次探测。
      *
-     * @throws ServerBusyException 在途探测数已达上限
+     * <p>{@code timeout} 是**连接超时**，不包含排队等待；一次调用最长耗时约
+     * {@code max-wait-millis + timeout}。排队时长只记在服务端日志里，
+     * 不进入返回值（调用方要看的是 {@code latencyMs}）。
+     *
+     * @throws ServerBusyException 排队超时或等待被中断，仍未拿到执行许可
      */
     ProbeResult probe(ProbeTarget target, Duration timeout);
 

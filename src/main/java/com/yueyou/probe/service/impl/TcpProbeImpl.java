@@ -1,5 +1,6 @@
 package com.yueyou.probe.service.impl;
 
+import com.yueyou.probe.config.ProbeProperties;
 import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeStatus;
 import com.yueyou.probe.domain.ProbeTarget;
@@ -15,6 +16,7 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Objects;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -34,20 +36,23 @@ import org.springframework.stereotype.Service;
 @Service
 public final class TcpProbeImpl implements TcpProbe {
 
-    /** 允许的最小超时，避免 0 或负数导致 connect 永不超时。 */
-    private static final int MIN_TIMEOUT_MILLIS = 1;
-    /** 允许的最大超时，防止调用方传入无限期预算占住线程。 */
-    private static final int MAX_TIMEOUT_MILLIS = 60_000;
-
+    private final ProbeProperties properties;
     private final SocketFactory socketFactory;
 
-    /** 生产用构造器：socket 由 JDK 创建。Spring 通过这个无参构造器实例化。 */
-    public TcpProbeImpl() {
-        this(Socket::new);
+    /**
+     * 生产用构造器：socket 由 JDK 创建，超时边界来自配置 {@code probe.engine.*}。
+     *
+     * <p>标 {@code @Autowired} 是因为本类有**两个**构造器（另一个给测试注入假 socket），
+     * 容器无法自己判断用哪个；其余类都是单构造器，交给 {@code @RequiredArgsConstructor} 即可。
+     */
+    @Autowired
+    public TcpProbeImpl(ProbeProperties properties) {
+        this(properties, Socket::new);
     }
 
     /** 测试用构造器：注入受控 socket，隔离真实网络。 */
-    TcpProbeImpl(SocketFactory socketFactory) {
+    TcpProbeImpl(ProbeProperties properties, SocketFactory socketFactory) {
+        this.properties = Objects.requireNonNull(properties, "properties");
         this.socketFactory = Objects.requireNonNull(socketFactory, "socketFactory");
     }
 
@@ -111,12 +116,13 @@ public final class TcpProbeImpl implements TcpProbe {
         }
     }
 
-    private static int toTimeoutMillis(Duration timeout) {
+    private int toTimeoutMillis(Duration timeout) {
+        int min = properties.engine().minTimeoutMs();
         long millis = timeout.toMillis();
-        if (millis < MIN_TIMEOUT_MILLIS) {
-            return MIN_TIMEOUT_MILLIS;
+        if (millis < min) {
+            return min;
         }
-        return (int) Math.min(millis, MAX_TIMEOUT_MILLIS);
+        return (int) Math.min(millis, properties.engine().maxTimeoutMs());
     }
 
     private static long elapsedMillis(long startedAtNanos) {

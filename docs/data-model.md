@@ -221,7 +221,7 @@ Content-Type: application/json
 | `400` | 参数/请求体非法 | `port must be in range 1..65535 but was 70000` | 修正请求 |
 | `405` | 方法不允许（如对 `/api/v1/probe` 发 GET） | Spring 默认响应 | 改用 POST |
 | `429` | 频率超限（IP 或全局） | `per-ip rate limit exceeded: 10 req/s per client, retry after 1s` | 按 `Retry-After` 退避 |
-| `503` | 在途探测数已满 | `server busy: 64 concurrent probes in flight, retry later` | 换实例 / 稍后重试 |
+| `503` | 排队等满 `max-wait-millis` 仍无执行许可 | `server busy: 64 concurrent probes in flight, retry later` | 换实例 / 稍后重试 |
 
 ### 4.3 示例
 
@@ -236,11 +236,15 @@ Content-Type: application/json
 
 ```json
 {"detail":"server busy: 64 concurrent probes in flight, retry later",
- "status":503,"title":"Service Unavailable"}
+ "status":503,"title":"Service Unavailable","maxInflight":64}
 ```
 
 `429` 额外带响应头：`Retry-After`、`X-RateLimit-Limit`、`X-RateLimit-Remaining`、`X-RateLimit-Scope`。
-`503` 额外带 `Retry-After: 1`。
+`503` 额外带 `Retry-After: 1`，响应体里还有 `maxInflight`。
+
+排队等了多久**不对外暴露**（响应头和响应体都没有）：调用方能做的动作只有"换实例 / 按 `Retry-After` 退避"，
+具体排队时长由服务端日志记录（`rejected after queueing: waited 255ms`）。
+`200` 响应同理——`latencyMs` 只表示连接本身的耗时，不含排队。
 
 ---
 
@@ -302,10 +306,13 @@ Content-Type: application/json
 | `probe.max-timeout-ms` | 10000 | `timeoutMs` 截断上限 |
 | `probe.limits.max-targets-per-request` | 20 | `targets` 数量上限 |
 | `probe.limits.max-inflight` | 64 | `503` 的触发阈值 |
+| `probe.limits.max-wait-millis` | 200 | 并发满时排队上限；`0` = 不排队（立刻 503） |
 | `probe.limits.default-concurrency` | 8 | `concurrency` 缺省值 |
 | `probe.limits.request-deadline` | 10s | 批量总预算，超出标 `SKIPPED` |
 | `probe.ratelimit.qps-per-ip` / `burst-per-ip` | 10 / 20 | `429(scope=ip)` 的触发阈值 |
 | `probe.ratelimit.global-qps` / `global-burst` | 200 / 400 | `429(scope=global)` 的触发阈值 |
+
+> 所有时间类参数（超时、排队、批量预算、退避、时钟选择）的完整说明见 [timeout.md](timeout.md)。
 
 ---
 

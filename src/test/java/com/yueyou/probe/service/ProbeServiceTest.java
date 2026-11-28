@@ -1,14 +1,13 @@
 package com.yueyou.probe.service;
 
-import com.yueyou.probe.service.TcpProbe;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.yueyou.probe.domain.ProbeResult;
 import com.yueyou.probe.domain.ProbeTarget;
-import com.yueyou.probe.support.TestProperties;
-import com.yueyou.probe.service.impl.ProbeServiceImpl;
 import com.yueyou.probe.service.impl.ProbeBatchServiceImpl;
+import com.yueyou.probe.service.impl.ProbeServiceImpl;
+import com.yueyou.probe.support.TestProperties;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -18,7 +17,9 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
- * 并发闸门用例：用可控阻塞的桩探针占住许可，验证"满了立即拒、失败也归还、恢复后继续放行"。
+ * 并发闸门的用例：排队、拒绝、许可归还、中断。
+ *
+ * <p>用 {@link CountDownLatch} 精确控制"探测正在执行"的时刻，不依赖 sleep 的时序。
  */
 @Tag("stub")
 class ProbeServiceTest {
@@ -27,23 +28,29 @@ class ProbeServiceTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(1);
 
     @Test
-    void rejectsImmediatelyWhenAllPermitsAreInUse() throws Exception {
+    void waitsForTheConfiguredBudgetThenRejects() throws Exception {
         CountDownLatch insideProbe = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
 
-        ProbeService service = new ProbeServiceImpl(blockingProbe(insideProbe, release), TestProperties.probe(1));
+        // 1 个许可 + 最多等 100ms
+        ProbeService service = new ProbeServiceImpl(blockingProbe(insideProbe, release), TestProperties.probe(1, 100));
         Thread worker = startProbe(service);
         assertThat(insideProbe.await(5, TimeUnit.SECONDS)).isTrue();
 
         long startedAt = System.nanoTime();
         assertThatThrownBy(() -> service.probe(TARGET, TIMEOUT))
                 .isInstanceOf(ServerBusyException.class)
-                .hasMessageContaining("concurrent probes in flight");
+                .hasMessageContaining("concurrent probes in flight")
+                .satisfies(e -> {
+                    ServerBusyException busy = (ServerBusyException) e;
+                    assertThat(busy.interrupted()).isFalse();
+                    assertThat(busy.waitedMillis()).isGreaterThanOrEqualTo(90L);
+                });
         long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000L;
 
         assertThat(elapsedMillis)
-                .as("拿不到许可必须立即失败，不能排队（排队会吃掉调用方的时间预算）")
-                .isLessThan(200);
+                .as("应该等满配置的 100ms 再拒绝，而不是立刻返回")
+                .isGreaterThanOrEqualTo(90L);
 
         release.countDown();
         worker.join(5_000);
@@ -51,11 +58,87 @@ class ProbeServiceTest {
     }
 
     @Test
+    void succeedsWhenAPermitIsFreedWithinTheWaitBudget() throws Exception {
+        CountDownLatch insideProbe = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+
+        ProbeService service = new ProbeServiceImpl(blockingProbe(insideProbe, release), TestProperties.probe(1, 2_000));
+        Thread worker = startProbe(service);
+        assertThat(insideProbe.await(5, TimeUnit.SECONDS)).isTrue();
+
+        // 80ms 后放行：排队中的第二个请求应该拿到许可并成功，而不是 503
+        Thread releaser = new Thread(() -> {
+            sleep(80);
+            release.countDown();
+        }, "permit-releaser");
+        releaser.setDaemon(true);
+        releaser.start();
+
+        long startedAt = System.nanoTime();
+        ProbeResult result = service.probe(TARGET, TIMEOUT);
+        long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000L;
+
+        assertThat(result.connected()).isTrue();
+        assertThat(elapsedMillis)
+                .as("应该真的等到了许可（排队约 80ms 后成功），而不是立刻 503")
+                .isGreaterThanOrEqualTo(50L);
+
+        releaser.join(5_000);
+        worker.join(5_000);
+    }
+
+    @Test
+    void doesNotQueueWhenWaitBudgetIsZero() throws Exception {
+        CountDownLatch insideProbe = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+
+        ProbeService service = new ProbeServiceImpl(blockingProbe(insideProbe, release), TestProperties.probeNoWait(1));
+        Thread worker = startProbe(service);
+        assertThat(insideProbe.await(5, TimeUnit.SECONDS)).isTrue();
+
+        long startedAt = System.nanoTime();
+        assertThatThrownBy(() -> service.probe(TARGET, TIMEOUT)).isInstanceOf(ServerBusyException.class);
+        long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000L;
+
+        assertThat(elapsedMillis)
+                .as("max-wait-millis=0 时必须立即失败（保留改造前的语义）")
+                .isLessThan(50L);
+
+        release.countDown();
+        worker.join(5_000);
+    }
+
+    @Test
+    void restoresInterruptFlagWhenWaitingIsInterrupted() throws Exception {
+        CountDownLatch insideProbe = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+
+        ProbeService service = new ProbeServiceImpl(blockingProbe(insideProbe, release),
+                TestProperties.probe(1, 5_000));
+        Thread worker = startProbe(service);
+        assertThat(insideProbe.await(5, TimeUnit.SECONDS)).isTrue();
+
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(() -> service.probe(TARGET, TIMEOUT))
+                    .isInstanceOf(ServerBusyException.class)
+                    .satisfies(e -> assertThat(((ServerBusyException) e).interrupted()).isTrue());
+            assertThat(Thread.currentThread().isInterrupted())
+                    .as("中断标志必须还原，不能被吞掉")
+                    .isTrue();
+        } finally {
+            Thread.interrupted();   // 清掉，避免污染后续用例
+            release.countDown();
+            worker.join(5_000);
+        }
+    }
+
+    @Test
     void allowsUpToMaxInflightConcurrently() throws Exception {
         CountDownLatch insideProbe = new CountDownLatch(2);
         CountDownLatch release = new CountDownLatch(1);
 
-        ProbeService service = new ProbeServiceImpl(blockingProbe(insideProbe, release), TestProperties.probe(2));
+        ProbeService service = new ProbeServiceImpl(blockingProbe(insideProbe, release), TestProperties.probeNoWait(2));
         Thread first = startProbe(service);
         Thread second = startProbe(service);
 
@@ -100,6 +183,13 @@ class ProbeServiceTest {
                 .hasMessageContaining("max-inflight");
     }
 
+    @Test
+    void rejectsNegativeWaitBudget() {
+        assertThatThrownBy(() -> TestProperties.probe(64, -1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("max-wait-millis");
+    }
+
     private static TcpProbe blockingProbe(CountDownLatch insideProbe, CountDownLatch release) {
         return (target, timeout) -> {
             insideProbe.countDown();
@@ -118,6 +208,14 @@ class ProbeServiceTest {
     private static void await(CountDownLatch latch) {
         try {
             latch.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

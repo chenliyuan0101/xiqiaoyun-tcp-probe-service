@@ -107,7 +107,7 @@ RateLimitFilter（Order = HIGHEST_PRECEDENCE + 10）
       │    （trust-forwarded-for=true 时才看 XFF 最左段）
       │
       ├─ ① IP 桶：ipLimiter.tryAcquire(ip)
-      │    ├─ 每 1000 次请求顺带清理空闲桶
+      │    ├─ 每 clean-interval-requests（默认 1000）次请求顺带清理空闲桶
       │    ├─ computeIfAbsent 取/建桶
       │    └─ 桶内：refill → 判断 → 扣减 → 返回 Decision
       │    └─ 拒绝 ──► 429（scope=ip），**不再消耗全局令牌**
@@ -225,7 +225,7 @@ Retry-After: 1
 
 ```java
 private void maybeEvictIdle(long now) {
-    if (requestsSinceCleanup.incrementAndGet() % CLEAN_INTERVAL_REQUESTS != 0) {
+    if (requestsSinceCleanup.incrementAndGet() % properties.cleanIntervalRequests() != 0) {
         return;
     }
     buckets.entrySet().removeIf(entry -> entry.getValue().isIdle(now, idleTtlMillis));
@@ -334,6 +334,8 @@ mvn spring-boot:run --args="--probe.ratelimit.qps-per-ip=100 --probe.ratelimit.b
 200 200 429
 ```
 
+> 时间参数（idle-ttl、Retry-After、排队上限）的一览表见 [timeout.md](timeout.md)。
+
 ## 12. L2：全局在途探测数（503）
 
 ### 12.1 为什么 L1 不够
@@ -355,8 +357,11 @@ mvn spring-boot:run --args="--probe.ratelimit.qps-per-ip=100 --probe.ratelimit.b
 
 ```java
 public ProbeResult probe(ProbeTarget target, Duration timeout) {
-    if (!inflight.tryAcquire()) {                 // 立即失败，不排队
-        throw new ServerBusyException(maxInflight);
+    int waitMillis = properties.limits().maxWaitMillis();          // 0 = 不排队
+    // fair=true + 定时获取：有许可立刻拿到，等满仍没有才拒绝
+    if (!inflight.tryAcquire(waitMillis, TimeUnit.MILLISECONDS)) {
+        log.warn("rejected after queueing: waited {}ms", waitedMillis);
+        throw new ServerBusyException(maxInflight, waitedMillis, false);
     }
     try {
         return probe.probe(target, timeout);
@@ -364,6 +369,12 @@ public ProbeResult probe(ProbeTarget target, Duration timeout) {
         inflight.release();                       // 漏一次就永久少一个许可
     }
 }
+```
+
+为什么要留一个**有上界**的排队窗口：并发满往往只是瞬时抖动（几个慢目标同时占着许可），
+直接 503 会把可用容量浪费掉；但无界排队等于把"快速失败"换成"请求堆积"，
+所以上限由 `probe.limits.max-wait-millis` 控制（默认 200ms），且与连接超时解耦——
+`timeoutMs` 仍然只表示连接超时；排队时长只进服务端日志，不改变返回值和响应头。
 ```
 
 三个决定：
