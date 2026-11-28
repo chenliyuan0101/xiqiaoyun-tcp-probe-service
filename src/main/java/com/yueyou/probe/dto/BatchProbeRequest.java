@@ -32,6 +32,9 @@ import java.util.List;
  * 真正的合法性（host 字符集、端口范围、数量上限）在构造 {@code ProbeTarget} 时统一校验，
  * 这里只做"能不能构成一个请求"这一层判断。
  *
+ * <p>类级 {@code example}（整份请求体）与字段级 {@code example}（{@code targets} 数组）刻意保持一致：
+ * springdoc 在不同场景下可能优先取其中一个，内容不同会导致文档示例在多次构建间抖动。
+ *
  * @param targets     目标列表，1–{@code probe.limits.max-targets-per-request}（默认 20）个，元素不可为 null
  * @param timeoutMs   单目标连接超时（毫秒）；{@code null} 用服务端默认 2000，超过 10000 截断
  * @param concurrency 批内并发度；{@code null} 用默认 8，实际取 {@code min(值, 目标数, 20)}

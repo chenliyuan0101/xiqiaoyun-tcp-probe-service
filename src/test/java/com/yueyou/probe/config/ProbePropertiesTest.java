@@ -11,7 +11,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * 把 {@code probe.*} 的默认值钉死：这些数字写在 docs/timeout.md 里，
+ * 把 {@code probe.*} 的默认值钉死：这些数字写在 README 的「配置项」一节里，
  * 一旦有人改了 {@code @DefaultValue} 而没改文档，这里会先红。
  */
 @Tag("stub")

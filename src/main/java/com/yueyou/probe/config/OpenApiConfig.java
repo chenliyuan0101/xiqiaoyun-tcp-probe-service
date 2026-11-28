@@ -33,6 +33,6 @@ public class OpenApiConfig {
 
                         **状态码约定**：探测不通是正常业务结果（200 + status），
                         400 = 请求非法、429 = 频率超限、503 = 服务并发已满。
-                        字段定义见 docs/data-model.md。"""));
+                        字段与状态码说明见项目 README。"""));
     }
 }

@@ -130,8 +130,9 @@ class ProbeHttpEndToEndTest {
         // 数组字段的 example 必须是 JSON 数组，而不是被转义成字符串——
         // 写成字符串时 Knife4j/Postman 只会看到一个 "[...]" 文本，没法直接调试
         assertThat(response.body())
-                .contains("\"example\":[{\"host\":\"www.baidu.com\",\"port\":443},"
-                        + "{\"host\":\"127.0.0.1\",\"port\":22}]")
+                .as("数组示例不能退化成转义字符串")
+                .doesNotContain("\"example\":\"[")
+                .contains("\"example\":[{\"host\":\"www.baidu.com\",\"port\":443}")
                 .contains("\"example\":[{\"host\":\"www.baidu.com\",\"port\":443,\"status\":\"CONNECTED\"");
     }
 
